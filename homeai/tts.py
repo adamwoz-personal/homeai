@@ -16,6 +16,7 @@ measure until PipeWire echo cancellation is configured.
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import subprocess
 import time
@@ -25,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from . import audio_out
 from .config import TtsConfig
 from .tts_engine import PcmChunk, PiperEngine, normalise_engine
 
@@ -52,6 +54,11 @@ class Speaker:
                  publish: Callable[[str, dict], object] | None = None) -> None:
         self._cfg = cfg
         self._output_device = output_device
+        self._device = output_device        # what this attempt plays to (audio_out fallback changes it)
+        self._env: dict[str, str] | None = None
+        self.recoveries = audio_out.Recoveries()
+        self._find_sink = audio_out.find_sink
+        self._suspend = audio_out.suspend
         self._lock = threading.Lock()
         self._speaking = threading.Event()
         self.engine_name = normalise_engine(cfg.engine)
@@ -76,7 +83,7 @@ class Speaker:
             log.warning("event publish failed", exc_info=True)
 
     def _aplay_cmd(self, rate: int) -> list[str]:
-        return ["aplay", "-q", "-D", self._output_device, "-f", "S16_LE",
+        return ["aplay", "-q", "-D", self._device, "-f", "S16_LE",
                 "-r", str(rate), "-c", "1"]
 
     @property
@@ -122,11 +129,37 @@ class Speaker:
         with self._lock:
             self._speaking.set()
             try:
-                if self._engine is not None:
-                    return self._run_inprocess(text, should_stop)
-                return self._run_pipeline(text, should_stop)
+                result = self._play(text, should_stop)
+                if audio_out.is_busy(result.error):
+                    result = self._recover(text, should_stop, result)
+                return result
             finally:
                 self._speaking.clear()
+
+    def _play(self, text: str, should_stop=None) -> SpeechResult:
+        if self._engine is not None:
+            return self._run_inprocess(text, should_stop)
+        return self._run_pipeline(text, should_stop)
+
+    def _recover(self, text: str, should_stop, failed: SpeechResult) -> SpeechResult:
+        """The speaker is held by something else (PipeWire, 2026-12-04): free it, else play through PipeWire.
+        Busy fails at open, before any sound, so playing the text again repeats nothing."""
+        sink = self._find_sink(self._output_device)
+        if sink and self._suspend(sink):
+            result = self._play(text, should_stop)
+            if not audio_out.is_busy(result.error):
+                log.warning("speaker was busy; suspended PipeWire sink %s and spoke", sink)
+                self.recoveries.add(audio_out.Recovery(audio_out.now(), sink, "suspended" if result.ok else "failed"))
+                return result
+        self._device, self._env = audio_out.PIPEWIRE_DEVICE, {**os.environ, **audio_out.fallback_env(sink)}
+        try:
+            result = self._play(text, should_stop)
+        finally:
+            self._device, self._env = self._output_device, None
+        log.warning("speaker %s busy; spoke through PipeWire (sink %s): %s", self._output_device, sink,
+                    "ok" if result.ok else result.error)
+        self.recoveries.add(audio_out.Recovery(audio_out.now(), sink, "pipewire" if result.ok else "failed"))
+        return result if result.ok else failed
 
     def _run_pipeline(self, text: str, should_stop=None) -> SpeechResult:
         started = time.monotonic()
@@ -154,6 +187,7 @@ class Speaker:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
+                env=self._env,
             )
 
             piper.stdin.write(text.encode("utf-8"))
@@ -257,7 +291,7 @@ class Speaker:
         uid = uuid.uuid4().hex[:8]
         try:
             aplay = subprocess.Popen(self._aplay_cmd(rate), stdin=subprocess.PIPE,
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=self._env)
         except OSError as exc:
             return SpeechResult(ok=False, error=f"tts pipeline failed: {exc}")
 

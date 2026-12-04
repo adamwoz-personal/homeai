@@ -146,6 +146,7 @@ class VoiceAssistant(VoiceIdTurns):
         self.art = self._build_art()
         # "Status update"; built in start() once the house controller is known.
         self.status = None
+        self.health = None          # homeai/health.py: self-review and repairs (status update, "fix the network")
         self._enrolment: vid.Enrolment | None = None
         self._wake_rec = None  # a wake_recording.Session while family members record "hey jeeves"
         # Unknown voices heard in passing, in memory only, so Jarvis can offer to learn one.
@@ -567,6 +568,9 @@ class VoiceAssistant(VoiceIdTurns):
         if self._handle_status(turn, transcript.text, ident, total):
             return
 
+        if self._handle_repair(turn, transcript.text, ident, total):
+            return
+
         if self._handle_art(turn, transcript.text, ident, total, emb, audio):
             return
 
@@ -700,13 +704,18 @@ class VoiceAssistant(VoiceIdTurns):
             self._start_doorbell()
 
     def _start_status(self) -> None:
+        from . import health
+        out = self.cfg.audio.output_device
+        self.health = health.Health(recoveries=self.tts.recoveries.since,
+                                    free_speaker=lambda: health.free_speaker_now(out))
         if not self.cfg.status.enabled:
             return
         from . import status_update
         from .mcp_server import DEFAULT_LOCATION
         profiles = (lambda: self.voice_id.registry.profiles()) if self.voice_id is not None else (lambda: [])
         dsn = self.cfg.memory.dsn if self.cfg.memory.enabled else None
-        self.status = status_update.build(self.home, self.cfg.status.admins, profiles, DEFAULT_LOCATION, dsn)
+        self.status = status_update.build(self.home, self.cfg.status.admins, profiles, DEFAULT_LOCATION, dsn,
+                                          machine=lambda since: self.health.review(since).say())
 
     def _start_doorbell(self) -> None:
         cfg = self.cfg.home
@@ -781,6 +790,27 @@ class VoiceAssistant(VoiceIdTurns):
         self._wake_rec = session if not session.done else None
         log.info("wake recording for %s: %d prompts", person, len(session.items))
         self._say_turn(turn, session.opening(), total, listen=not session.done)
+        return True
+
+    def _handle_repair(self, turn: Turn, text: str, ident, total: Stopwatch) -> bool:
+        """'Fix the network' / 'fix your sound' / 'check your machine' (homeai/health.py): checks and repairs
+        built here, never by the agent. Admins only: the repairs reset the Wi-Fi card for the whole house."""
+        from .health import parse_request
+        what = parse_request(text) if self.health is not None else None
+        if what is None:
+            return False
+        name = ident.name if ident is not None else None
+        if not name or name.lower() not in {a.lower() for a in self.cfg.status.admins}:
+            reply = "Only an admin can ask me to repair the machine, and I don't recognise your voice."
+        else:
+            try:
+                reply = self.health.handle(what, time.time() - 24 * 3600)
+            except Exception:  # noqa: BLE001 - never lose a turn to a probe
+                log.exception("repair request failed")
+                reply = "Sorry, my self-check failed."
+        log.info("repair (%s): %s", what, reply)
+        turn.verdict = "repair"
+        self._say_turn(turn, reply, total)
         return True
 
     def _handle_status(self, turn: Turn, text: str, ident, total: Stopwatch) -> bool:

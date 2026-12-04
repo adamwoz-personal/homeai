@@ -4,7 +4,7 @@
 with Claude (paid). Updated as evidence accumulates. Every rule here comes from an
 observed outcome on this box, not from theory.
 
-Last updated: 2026-11-23
+Last updated: 2026-12-04
 
 ---
 
@@ -2243,3 +2243,11 @@ lost load/info, the new ONNX exporter writes a side .data file, and --convert_to
 string "False"); each is patched in tools/wake/install_wake_train.sh. Upstream defaults (negative weight 1500)
 gave a model that almost never false-wakes but caught 34% of held-out voices: judge a wake model on BOTH real room
 audio (Jarvis's listen-probe clips) and held-out voices, never on the trainer's own recall number.
+
+2026-12-04: A watchdog that can only restart software can't fix locked hardware. The MT7925 Wi-Fi firmware hung
+("driver own failed"). The watchdog's reconnects and driver reloads ran on schedule for 7 hours, while the card
+had vanished and every step logged "No Wi-Fi device found". Each recovery ladder needs a hardware rung (here a
+PCI function reset) and a final "I've given up" state that a person hears about. Two more lessons:
+- systemd's 150 s TimeoutStartSec killed a reload half-way; give a oneshot the time its slowest step needs.
+- Jarvis's unit has NoNewPrivileges=true, so neither setuid nor sudo can work for his repairs. Root actions go
+  through fixed, argument-less units that a polkit rule lets adam start (D-Bus, not exec).

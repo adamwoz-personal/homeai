@@ -1,0 +1,10 @@
+[Unit]
+Description=HomeAI: fix the Wi-Fi now (Jarvis starts it through the polkit rule; plans/SELF_HEALING_PLAN.md)
+After=NetworkManager.service
+
+[Service]
+Type=oneshot
+# --now: the next watchdog step at once if the gateway is silent, nothing if it answers; the same limits and
+# state as the timer, and a lock so the two never act together.
+ExecStart=/usr/bin/python3 -I /usr/local/lib/homeai/wifi_watchdog.py --connection bednarz --driver mt7925e --pci @PCI@ --now
+TimeoutStartSec=420

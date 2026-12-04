@@ -1,0 +1,10 @@
+[Unit]
+Description=HomeAI: restart the DNS resolver (Jarvis starts it through the polkit rule)
+# At most 3 times an hour, whoever asks.
+StartLimitIntervalSec=3600
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl restart systemd-resolved.service
+TimeoutStartSec=60

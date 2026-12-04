@@ -1181,7 +1181,7 @@ def test_status_update_crash_is_spoken(voiced) -> None:
 def test_status_update_gets_the_memory_database_for_login_alerts(assistant, monkeypatch) -> None:
     from homeai import status_update
     seen = []
-    monkeypatch.setattr(status_update, "build", lambda *a: seen.append(a) or object())
+    monkeypatch.setattr(status_update, "build", lambda *a, **kw: seen.append(a) or object())
     import dataclasses
     assistant._start_status()                                   # memory off in tests: no login check
     on = dataclasses.replace(assistant.cfg.memory, enabled=True, dsn="dbname=x")

@@ -4,5 +4,8 @@ After=NetworkManager.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 -I /usr/local/lib/homeai/wifi_watchdog.py --connection bednarz --driver mt7925e
-TimeoutStartSec=150
+# @PCI@ is the Wi-Fi card's PCI address, filled in by install_wifi_watchdog.sh.
+ExecStart=/usr/bin/python3 -I /usr/local/lib/homeai/wifi_watchdog.py --connection bednarz --driver mt7925e --pci @PCI@
+# A reset is modprobe -r + reset + modprobe + 15 s + reconnect, each step up to 60 s. 150 s killed a reload
+# half-way on 2026-12-04.
+TimeoutStartSec=420

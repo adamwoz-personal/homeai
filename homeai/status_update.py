@@ -6,6 +6,8 @@ For an admin (HOMEAI_STATUS_ADMINS, default Adam):
 - failed remote-app logins and locked logins since their last update (Adam, 2026-11-12),
 - Wi-Fi outages the watchdog fixed (tools/net/wifi_watchdog.py; Adam 2026-11-17: Jarvis should know about
   her own problems),
+- a review of the machine itself, repairing what it can (homeai/health.py; Adam 2026-12-04: "a review of the
+  local machine for issues like the stuck sound output and the network ... attempt the recovery"),
 - a short weather summary.
 Anyone else gets the weather. Nothing goes to the agent: the sentences are
 built here, so the reply is short and can't wander off into a lookup.
@@ -37,6 +39,7 @@ MSG_NO_NEWS = "No new voices and no doorbell alerts since your last update."
 MSG_DOOR_FAILED = "I couldn't check the doorbell."
 MSG_WEATHER_FAILED = "I couldn't get the weather."
 MSG_LOGINS_FAILED = "I couldn't check the app logins."
+MSG_MACHINE_FAILED = "I couldn't check my own machine."
 
 
 def is_request(text: str) -> bool:
@@ -75,7 +78,7 @@ def doors_sentence(alerts: dict[tuple[str, str], list[float]]) -> str:
 
 
 WIFI_EVENTS = Path("/var/lib/homeai-wifi-watchdog/events.jsonl")   # written by tools/net/wifi_watchdog.py
-_FIX = {"reconnect": "reconnecting", "reload": "restarting the Wi-Fi driver"}
+_FIX = {"reconnect": "reconnecting", "reload": "restarting the Wi-Fi driver", "reset": "resetting the Wi-Fi card"}
 
 
 def wifi_outages(path: Path = WIFI_EVENTS) -> Callable[[float, float], list[dict]]:
@@ -161,9 +164,10 @@ class StatusUpdate:
                  weather: Callable[[], str], admins: tuple[str, ...] = ("Adam",), ledger: Ledger | None = None,
                  clock: Callable[[], float] = time.time,
                  login_alerts: Callable[[float, float], object] | None = None,
-                 outages: Callable[[float, float], list[dict]] | None = None) -> None:
+                 outages: Callable[[float, float], list[dict]] | None = None,
+                 machine: Callable[[float], str] | None = None) -> None:
         self._profiles, self._doors, self._weather = profiles, door_alerts, weather
-        self._logins, self._outages = login_alerts, outages
+        self._logins, self._outages, self._machine = login_alerts, outages, machine
         self.admins = tuple(a.lower() for a in admins)
         self.ledger, self._clock = ledger or Ledger(), clock
 
@@ -211,6 +215,12 @@ class StatusUpdate:
                 except Exception as exc:  # noqa: BLE001 - an unreadable outage log never spoils the update
                     log.warning("status update: Wi-Fi outage log failed: %s", exc)
             parts += news or [MSG_NO_NEWS]
+            if self._machine is not None:
+                try:
+                    parts.append(self._machine(since_voices))
+                except Exception as exc:  # noqa: BLE001 - a broken check never spoils the update
+                    log.warning("status update: machine review failed: %s", exc)
+                    parts.append(MSG_MACHINE_FAILED)
         try:
             parts.append(self._weather())
         except Exception as exc:  # noqa: BLE001 - weather service down
@@ -238,11 +248,12 @@ def db_login_alerts(dsn: str) -> Callable[[float, float], object]:
 
 
 def build(home, admins: tuple[str, ...], profiles: Callable[[], list], location: str,
-          memory_dsn: str | None = None) -> StatusUpdate:
+          memory_dsn: str | None = None, machine: Callable[[float], str] | None = None) -> StatusUpdate:
     """The real one: Home Assistant history for the doorbell, Open-Meteo for the weather, the auth audit."""
     from .doorbell import door_alerts
     from .weather import get_weather
 
     doors = (lambda since, until: door_alerts(home, since, until)) if home is not None else None
     return StatusUpdate(profiles, doors, lambda: get_weather(location).spoken(include_place=False), admins=admins,
-                        login_alerts=db_login_alerts(memory_dsn) if memory_dsn else None, outages=wifi_outages())
+                        login_alerts=db_login_alerts(memory_dsn) if memory_dsn else None, outages=wifi_outages(),
+                        machine=machine)

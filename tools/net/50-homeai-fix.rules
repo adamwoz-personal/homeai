@@ -1,0 +1,12 @@
+// HomeAI self-healing (plans/SELF_HEALING_PLAN.md): user adam may START these fixed root units, nothing else.
+// They take no arguments and limit themselves. Jarvis runs with NoNewPrivileges, so sudo and setuid can't work;
+// systemctl start goes over D-Bus to systemd, which asks polkit, which asks this rule.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-units" && subject.user == "adam") {
+        var unit = action.lookup("unit");
+        if (action.lookup("verb") == "start" &&
+            (unit == "homeai-fix-wifi.service" || unit == "homeai-fix-dns.service")) {
+            return polkit.Result.YES;
+        }
+    }
+});

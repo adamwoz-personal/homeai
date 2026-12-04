@@ -328,6 +328,33 @@ root-owned to /usr/local/lib/homeai). Undo: `... --remove`. Logs: `journalctl -u
 Fixed outages go to `/var/lib/homeai-wifi-watchdog/events.jsonl`, and Adam's status update
 reports them ("My Wi-Fi dropped at 4:32 am for six minutes; reconnecting fixed it.").
 
+**Wi-Fi card locked up (2026-12-04).** At 03:02 the MT7925 firmware stopped answering (kernel:
+`mt7925e ... driver own failed`, `chip reset failed`). Driver reloads failed (`probe ... error -5`),
+`nmcli` said "No Wi-Fi device found", and only a reboot fixed it. Restarting dnsmasq, resolved or bind9
+does nothing here: DNS isn't the problem, the card is gone. The manual fix, which power-cycles the card:
+```
+sudo modprobe -r mt7925e
+echo 1 | sudo tee /sys/bus/pci/devices/0000:09:00.0/reset    # address: readlink -f /sys/class/net/wlp9s0/device
+sudo modprobe mt7925e; sleep 15; nmcli connection up bednarz
+```
+The watchdog now does this itself (step 3, "reset"): 3 min after a reload, or at once when the Wi-Fi
+device is missing. At most every 15 min, 3 times per outage; then it gives up and Jarvis says he needs a
+reboot. He never reboots by himself (Adam's decision).
+
+**Jarvis repairs (plans/SELF_HEALING_PLAN.md).** Admins can say "fix the network", "fix your sound" or
+"check your machine". The status update includes the same machine review: network, DNS, speaker
+recoveries, failed units and disk. Root fixes are the units `homeai-fix-wifi` (the watchdog's next step
+at once) and `homeai-fix-dns` (restart systemd-resolved). User adam may start only those two, through
+`/etc/polkit-1/rules.d/50-homeai-fix.rules`. That rule, the units and the watchdog are all installed by
+`sudo tools/net/install_wifi_watchdog.sh`. Check the rule as adam: `systemctl start homeai-fix-dns`
+(no password prompt means it works). Logs: `journalctl -u homeai-fix-wifi -u homeai-fix-dns`.
+
+**Jarvis is silent: `aplay: audio open error: Device or resource busy` (2026-12-04).** Something else
+(PipeWire, for desktop audio) held his analog output, `plughw:2,0`. He now recovers by himself. First he
+suspends the PipeWire sink on that card (`pactl suspend-sink <sink> 1`). If it's still busy, he plays
+through PipeWire to the same sink (`aplay -D pipewire`, `PIPEWIRE_NODE=<sink>`). The journal says
+"speaker was busy ...". Check the plumbing silently: `.venv/bin/python tools/probe_audio_recovery.py`.
+
 **Ring events stuck 2026-10-15 to 11-15 (fixed).** Home Assistant's `event.front_door_ding`
 and `event.front_door_motion` haven't changed since then, while
 `sensor.front_door_last_activity` (polled) still updates. The status update reads
