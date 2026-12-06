@@ -34,6 +34,7 @@ DISK_MIN_GB = 10
 DNS_NAME = "example.com"
 
 MSG_FINE = "My machine checks out fine."
+MSG_NO_HA = "I can't reach Home Assistant."
 _FIX = re.compile(r"\b(?:fix|repair|reset|restart|sort out)\b", re.IGNORECASE)
 _TOPIC = re.compile(r"\b(?P<net>network|wi-?fi|internet|dns|connection)\b|\b(?P<snd>sound|audio|voice|your\s+speakers?)\b",
                     re.IGNORECASE)
@@ -122,10 +123,10 @@ class Health:
                  dns: Callable[[], bool] = resolves, failed: Callable[[], list[str]] = failed_units,
                  disk_gb: Callable[[], float] = disk_free_gb, recoveries: Callable[[float], list] = lambda t: [],
                  free_speaker: Callable[[], str] = lambda: "", start: Callable[[str, bool], bool] = start_unit,
-                 clock: Callable[[], float] = time.time) -> None:
+                 clock: Callable[[], float] = time.time, house: Callable[[], list[str]] | None = None) -> None:
         self._wifi, self._present, self._dns, self._failed = wifi_state, present, dns, failed
         self._disk, self._recoveries, self._free_speaker = disk_gb, recoveries, free_speaker
-        self._start, self._clock = start, clock
+        self._start, self._clock, self._house = start, clock, house
 
     # -- pieces ------------------------------------------------------------------------------------------------
     def _network(self, repair: bool, r: Report) -> bool:
@@ -160,6 +161,20 @@ class Health:
         else:
             r.sentences.append("Name lookups are failing" + ("; I couldn't restart the resolver." if repair else "."))
 
+    def _house_check(self, r: Report) -> None:
+        """Home Assistant, Alexa, Ring (homeai/house_health.py). Only asked when the network is up."""
+        if self._house is None:
+            return
+        try:
+            r.sentences += self._house()
+        except Exception:  # noqa: BLE001 - HA down or a bad answer: say it plainly
+            r.sentences.append(MSG_NO_HA)
+
+    def network_problem(self) -> str | None:
+        """Why house commands fail, if it's the network: "My network has been down since 3:02 am." Else None."""
+        r = Report()
+        return None if self._network(False, r) else " ".join(r.sentences)
+
     def _speaker(self, since: float, r: Report) -> None:
         recs = self._recoveries(since)
         if not recs:
@@ -187,6 +202,7 @@ class Health:
         r = Report()
         if self._network(repair, r):
             self._names(repair, r)
+            self._house_check(r)
         self._speaker(since, r)
         self._system(r)
         return r

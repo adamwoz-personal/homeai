@@ -78,24 +78,28 @@ def doors_sentence(alerts: dict[tuple[str, str], list[float]]) -> str:
 
 
 WIFI_EVENTS = Path("/var/lib/homeai-wifi-watchdog/events.jsonl")   # written by tools/net/wifi_watchdog.py
+REBOOT_EVENTS = Path.home() / ".local/share/homeai/wifi_reboot_outages.jsonl"   # homeai/boot_outages.py
 _FIX = {"reconnect": "reconnecting", "reload": "restarting the Wi-Fi driver", "reset": "resetting the Wi-Fi card"}
 
 
-def wifi_outages(path: Path = WIFI_EVENTS) -> Callable[[float, float], list[dict]]:
-    """Outages the Wi-Fi watchdog fixed that ended in (since, until]. No watchdog or no file: none."""
+def wifi_outages(path: Path = WIFI_EVENTS, reboots: Path = REBOOT_EVENTS) -> Callable[[float, float], list[dict]]:
+    """Outages that ended in (since, until]: fixed by the watchdog, or found after the reboot that fixed them
+    (reported by when they were found, so they're said once). No files: none."""
     def ask(since: float, until: float) -> list[dict]:
-        try:
-            lines = Path(path).read_text().splitlines()
-        except FileNotFoundError:
-            return []
         out = []
-        for line in lines:
+        for p in (path, reboots):
             try:
-                event = json.loads(line)
-                if since < float(event["back_at"]) <= until and event.get("down_since") is not None:
-                    out.append(event)
-            except (ValueError, KeyError, TypeError):
+                lines = Path(p).read_text().splitlines()
+            except FileNotFoundError:
                 continue
+            for line in lines:
+                try:
+                    event = json.loads(line)
+                    when = float(event.get("recorded_at", event["back_at"]))
+                    if since < when <= until and event.get("down_since") is not None:
+                        out.append(event)
+                except (ValueError, KeyError, TypeError):
+                    continue
         return out
     return ask
 
@@ -107,6 +111,8 @@ def outages_sentence(events: list[dict]) -> str:
     span = _count(minutes, "minute", "minutes") if minutes < 120 else f"{round(minutes / 60)} hours"
     fixed = [a for a in latest.get("actions") or [] if a.get("ok")]
     how = f"{_FIX.get(fixed[-1].get('action'), 'reconnecting')} fixed it" if fixed else "it came back"
+    if latest.get("fixed_by") == "reboot":
+        how = "nothing I tried worked, and only the reboot fixed it"
     when = f"at {_clock_time(latest['down_since'])} for {span}"
     if len(events) == 1:
         return f"My Wi-Fi dropped {when}; {how}."

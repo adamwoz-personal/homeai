@@ -57,8 +57,8 @@ from .dialogue import (
     unwrap_quotes,
 )
 from .wake import CaptureMachine, State, build_detector
-from . import home_intents
-from .ha_client import HAError
+from . import boot_outages, home_intents
+from .ha_client import HAError, HAUnavailable
 from .doorbell import DoorbellWatcher, parse_quiet_hours
 from .home import EchoQuiet, HomeError, build_home, run_intent
 from . import voice_id as vid
@@ -676,12 +676,16 @@ class VoiceAssistant(VoiceIdTurns):
             reply = run_intent(self.home, intent.kind, intent.args)
         except HomeError as exc:
             reply = str(exc)
+            if reply.startswith("I can't reach"):
+                reply = self._with_network_reason(reply)
             if intent.kind == "lights" and reply == "Which lights?":
                 self._pending_home = (intent, time.monotonic())
                 listen = True
         except HAError as exc:
             log.error("home %s failed: %s", intent.kind, exc)
             reply = f"Sorry, {exc}."
+            if isinstance(exc, HAUnavailable):
+                reply = self._with_network_reason(reply)
         except Exception:  # noqa: BLE001 - a broken house must not break Jarvis
             log.exception("home %s crashed", intent.kind)
             reply = MSG_AGENT_ERROR
@@ -691,6 +695,15 @@ class VoiceAssistant(VoiceIdTurns):
         self.memory.add(text, reply)
         self._say_turn(turn, reply, total, listen)
         return True
+
+    def _with_network_reason(self, reply: str) -> str:
+        """A house command failed for want of a connection: add why, if it's our own network
+        (plans/SELF_DIAGNOSIS_PLAN.md item 1; 2026-11-17 Adam only heard "I can't reach Alexa")."""
+        try:
+            why = self.health.network_problem() if self.health is not None else None
+        except Exception:  # noqa: BLE001 - the reason is a bonus; the reply stands without it
+            why = None
+        return f"{reply} {why}" if why else reply
 
     def _start_home(self) -> None:
         if not self.cfg.home.enabled:
@@ -707,7 +720,8 @@ class VoiceAssistant(VoiceIdTurns):
         from . import health
         out = self.cfg.audio.output_device
         self.health = health.Health(recoveries=self.tts.recoveries.since,
-                                    free_speaker=lambda: health.free_speaker_now(out))
+                                    free_speaker=lambda: health.free_speaker_now(out),
+                                    house=self._house_review if self.home is not None else None)
         if not self.cfg.status.enabled:
             return
         from . import status_update
@@ -716,6 +730,16 @@ class VoiceAssistant(VoiceIdTurns):
         dsn = self.cfg.memory.dsn if self.cfg.memory.enabled else None
         self.status = status_update.build(self.home, self.cfg.status.admins, profiles, DEFAULT_LOCATION, dsn,
                                           machine=lambda since: self.health.review(since).say())
+
+    def _house_review(self) -> list[str]:
+        """House integrations for the machine review; the entity registry is cached for an hour."""
+        from . import house_health
+        now = time.monotonic()
+        cached = getattr(self, "_platforms", None)
+        if cached is None or now - cached[0] > 3600:
+            cached = (now, house_health.platforms(self.home.client._ws_command("config/entity_registry/list")))
+            self._platforms = cached
+        return house_health.review(self.home.client.states(), cached[1])
 
     def _start_doorbell(self) -> None:
         cfg = self.cfg.home
@@ -1038,6 +1062,7 @@ class VoiceAssistant(VoiceIdTurns):
         self._start_voice_id()
         self._start_home()
         self._start_status()
+        threading.Thread(target=boot_outages.check_at_start, name="boot-outages", daemon=True).start()
         if self.art is not None:
             self.art.adopt()        # art mode left on from before a restart still idles back to voice
         threading.Thread(target=self._prune_art_clips, name="art-clips", daemon=True).start()

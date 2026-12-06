@@ -230,8 +230,20 @@ def test_outage_log_reads_only_the_window_and_skips_bad_lines(tmp_path):
     path = tmp_path / "events.jsonl"
     path.write_text("\n".join([json.dumps(_event(NOW - 2 * DAY, NOW - 2 * DAY + 60)), "not json",
                                json.dumps({"back_at": NOW - 10}), json.dumps(_event(NOW - 600, NOW - 300))]))
-    assert [e["back_at"] for e in S.wifi_outages(path)(NOW - DAY, NOW)] == [NOW - 300]
-    assert S.wifi_outages(tmp_path / "missing.jsonl")(0, NOW) == []
+    none = tmp_path / "none.jsonl"
+    assert [e["back_at"] for e in S.wifi_outages(path, none)(NOW - DAY, NOW)] == [NOW - 300]
+    assert S.wifi_outages(tmp_path / "missing.jsonl", none)(0, NOW) == []
+
+
+def test_an_outage_only_a_reboot_fixed_is_said_once_when_found(tmp_path):
+    """2026-12-04: the card locked up at 03:02 and the reboot at 10:29 fixed it; found at the next start."""
+    reboots = tmp_path / "reboots.jsonl"
+    event = {**_event(NOW - 2 * DAY, NOW - 2 * DAY + 7 * 3600), "fixed_by": "reboot", "recorded_at": NOW - 60}
+    reboots.write_text(json.dumps(event) + "\n")
+    ask = S.wifi_outages(tmp_path / "none.jsonl", reboots)
+    found = ask(NOW - 3600, NOW)
+    assert len(found) == 1 and ask(NOW - 30, NOW) == []                   # by when found, not when it ended
+    assert "only the reboot fixed it" in S.outages_sentence(found)
 
 
 def test_admin_update_mentions_the_outage_and_a_broken_log_doesnt_spoil_it(tmp_path):
