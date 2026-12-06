@@ -61,6 +61,19 @@ named `jarvis`; on the original box it is `local` (`HOMEAI_AGENT_NAME` in
   each answered without the wake word. "Stop" ends it; asking again carries
   on (max 100 per person). Clips: `~/.local/share/homeai/wake-recordings/`
   (local only; delete a person's folder to remove them).
+- Reminders and messages (homeai/reminders.py, plans/REMINDERS_PLAN.md):
+  - "Remind me at 4 to call the dentist" / "remind Ani in 20 minutes to feed the cat": at that time Jarvis
+    says it on his own speaker, at a quiet moment (not while talking, 20 s after a turn, not in art mode,
+    not in `HOMEAI_DOORBELL_QUIET_HOURS`). "Got it" / "thanks" in the follow-up acknowledges it. Without
+    that, he says it once more the next time he hears that person (within 12 h).
+  - "Tell Ani dinner's at 6": read to Ani after her next answer, only if voice ID is sure: score ≥ 0.55,
+    margin ≥ 0.15 (`HOMEAI_REMINDER_SCORE` / `_MARGIN`). Below that: "I have a message for Ani", at most
+    hourly. "Tell Adam privately …" is only read on "read my messages".
+  - "What reminders do I have", "cancel the dentist reminder", "did Ani get my message".
+  - Only enrolled voices can receive ("remember my voice as Ani"). "At 4" means 4 pm: the next 4:00
+    between 07:00 and 21:59; say "am" to mean the morning. Jarvis always reads the time back.
+  - Store: `~/.local/share/homeai/reminders.json` (local; delivered items kept 7 days). Delete the file
+    with Jarvis stopped to clear everything. Off: `HOMEAI_REMINDERS=0`.
 
 ## Tuning (`.env`, then restart)
 
@@ -293,6 +306,24 @@ journalctl -u homeai | grep -E "wake word detected|unverified|heard:"
 - If real wakes are rejected, add the misheard word to
   `tests/test_wake_verify.py` and check it with
   `tools/wake_word_similarity.py WORD`.
+
+## Away mode (events and alerts only; plans/SECURITY_MODE_PLAN.md)
+- Set a PIN once: `.venv/bin/python -m homeai.away set-pin` (stored hashed, 0600, in
+  `~/.config/homeai/away_pin.json`).
+- Arm: Adam says "I'm leaving" / "away mode on" (voice ID must say Adam). "Away mode in 2 minutes." If an Echo
+  motion sensor is on in another room: "Someone still seems to be home: motion in …"; "arm it anyway" arms.
+  `HOMEAI_AWAY_HERE` names Jarvis's own room, which that check ignores. During the 2 minutes, "I'm home" from
+  Adam cancels.
+- Armed: any voice at Jarvis gets only "Away mode is on. Say the PIN." Disarm needs Adam's voice AND the PIN.
+  Two wrong PINs alert and lock PIN entry for 5 min. Status: "is away mode on".
+- Alerts go to `home.notify_phones`, which today reaches **0 phones** until the HA companion app is installed
+  (plan decision 1), so for now alerts are logged only: `journalctl -u homeai | grep 'AWAY ALERT'`.
+  - Two different rooms within 2 min, smoke, CO or glass: an alert.
+  - The front door or a voice: a request for the PIN, then an alert after 60 s.
+- Records nothing (that needs the notice + lawyer gate). State in `~/.local/share/homeai/away.json` survives a
+  restart. Off entirely: `HOMEAI_AWAY=0`.
+- Unverified: how reliably the Echo motion sensors see people (plan step 0a: walk each room). On 2026-12-06 all
+  5 had last changed at the same moment on 12-04.
 
 ## Status update
 

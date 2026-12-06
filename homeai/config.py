@@ -446,6 +446,27 @@ class InteractiveConfig:
 
 
 @dataclass(frozen=True)
+class AwayConfig:
+    """Away mode, events and alerts only (homeai/away.py, plans/SECURITY_MODE_PLAN.md). Dormant until Adam
+    arms it. ``here``: the room Jarvis is in, ignored by the "someone still seems to be home" check."""
+
+    enabled: bool = field(default_factory=lambda: _env_bool("HOMEAI_AWAY", True))
+    here: str = field(default_factory=lambda: _env_str("HOMEAI_AWAY_HERE", ""))
+    poll_s: float = field(default_factory=lambda: _env_float("HOMEAI_AWAY_POLL_S", 5.0))
+
+
+@dataclass(frozen=True)
+class ReminderConfig:
+    """Reminders and messages (homeai/reminders.py, plans/REMINDERS_PLAN.md). A message is read only on a
+    stricter voice-ID bar than "who is talking" (0.45 / 0.1); 0.55 / 0.15 until step 0 can measure it (needs a
+    second enrolled voice)."""
+
+    enabled: bool = field(default_factory=lambda: _env_bool("HOMEAI_REMINDERS", True))
+    strict_score: float = field(default_factory=lambda: _env_float("HOMEAI_REMINDER_SCORE", 0.55))
+    strict_margin: float = field(default_factory=lambda: _env_float("HOMEAI_REMINDER_MARGIN", 0.15))
+
+
+@dataclass(frozen=True)
 class StatusConfig:
     """'Status update' (homeai/status_update.py). Admins hear new voices and doorbell alerts; others the weather."""
 
@@ -469,6 +490,8 @@ class Config:
     art: ArtConfig = field(default_factory=ArtConfig)
     interactive: InteractiveConfig = field(default_factory=InteractiveConfig)
     status: StatusConfig = field(default_factory=StatusConfig)
+    reminders: ReminderConfig = field(default_factory=ReminderConfig)
+    away: AwayConfig = field(default_factory=AwayConfig)
 
     def validation_errors(self) -> list[str]:
         """Return human-readable problems. Empty list means good to start.

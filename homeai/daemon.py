@@ -27,6 +27,7 @@ import signal
 import sys
 import threading
 import time
+from datetime import datetime
 from dataclasses import replace
 
 import numpy as np
@@ -57,9 +58,9 @@ from .dialogue import (
     unwrap_quotes,
 )
 from .wake import CaptureMachine, State, build_detector
-from . import boot_outages, home_intents
+from . import away, away_watch, boot_outages, home_intents, reminders
 from .ha_client import HAError, HAUnavailable
-from .doorbell import DoorbellWatcher, parse_quiet_hours
+from .doorbell import DoorbellWatcher, in_quiet_hours, parse_quiet_hours
 from .home import EchoQuiet, HomeError, build_home, run_intent
 from . import voice_id as vid
 from .voice_id_turns import VoiceIdTurns
@@ -149,6 +150,13 @@ class VoiceAssistant(VoiceIdTurns):
         self.health = None          # homeai/health.py: self-review and repairs (status update, "fix the network")
         self._enrolment: vid.Enrolment | None = None
         self._wake_rec = None  # a wake_recording.Session while family members record "hey jeeves"
+        self.reminders = None       # reminders.Store (homeai/reminders.py)
+        self.away = None            # away.Away while away mode can run (needs Home Assistant)
+        self._away_sensors = away_watch.Sensors()
+        self._turn_ident = None     # who spoke this turn, for messages read at its end
+        self._ack_ids: list[str] = []   # reminders just said; "got it" in the follow-up acknowledges them
+        self._last_turn_end = 0.0
+        self._reminder_queued = threading.Event()
         # Unknown voices heard in passing, in memory only, so Jarvis can offer to learn one.
         self._strangers = vid.StrangerPool()
         self._offer_voice = None        # the pooled voice an offered enrolment belongs to
@@ -350,6 +358,12 @@ class VoiceAssistant(VoiceIdTurns):
             except queue.Empty:
                 continue
             try:
+                if source == "reminder":
+                    self._speak_due_reminders()
+                    continue
+                if source == "say":                 # a fixed line from a watcher thread, e.g. away mode
+                    self._speak(preroll)
+                    continue
                 self._handle(audio, source, preroll)
             except Exception:  # noqa: BLE001 - never let one turn kill the service
                 log.exception("unhandled error processing utterance")
@@ -487,6 +501,9 @@ class VoiceAssistant(VoiceIdTurns):
         self.presence.caption("user", transcript.text)
 
         ident, emb = self._identify(audio, turn)
+        self._turn_ident = ident
+        if self._handle_away(turn, transcript.text, ident, total):
+            return
         if self._handle_wake_recording(turn, transcript.text, source, audio, ident, total):
             return
         if self._handle_voice_id(turn, transcript.text, source, audio, ident, emb, total):
@@ -496,6 +513,9 @@ class VoiceAssistant(VoiceIdTurns):
         self._pending_offer = self._pool_stranger(source, audio, ident, emb)
 
         if self._handle_memory(turn, transcript.text, total):
+            return
+
+        if self._handle_reminders(turn, transcript.text, source, ident, total):
             return
 
         # "Stop", "quiet", "I'm not talking to you". After a barge-in the mic
@@ -816,6 +836,237 @@ class VoiceAssistant(VoiceIdTurns):
         self._say_turn(turn, session.opening(), total, listen=not session.done)
         return True
 
+    # -- away mode (homeai/away.py; events and alerts only) -----------------------------------------------------
+
+    def _start_away(self) -> None:
+        if not self.cfg.away.enabled or self.home is None:
+            return
+        self.away = away.load_state()
+        if self.away.state != "home":
+            log.warning("away mode is %s (restored after a restart)", self.away.state)
+        threading.Thread(target=self._watch_away, name="away", daemon=True).start()
+
+    def _watch_away(self) -> None:
+        while not self._stop.wait(self.cfg.away.poll_s):
+            try:
+                self._away_tick(time.time())
+            except Exception:  # noqa: BLE001 - this thread must never die
+                log.exception("away watcher error")
+
+    def _away_tick(self, now: float) -> None:
+        a = self.away
+        alert = a.tick(now)
+        if alert:
+            self._away_alert(alert)
+        if a.state not in ("armed", "alert"):
+            return
+        for ev in self._away_sensors.poll(self.home.client.states(), now):
+            log.info("away: %s at %s", ev.kind, ev.source)
+            alert, say = a.event(ev)
+            if alert:
+                self._away_alert(alert)
+            if say:
+                try:
+                    self._queue.put_nowait((None, "say", say))
+                except queue.Full:
+                    pass
+
+    def _away_alert(self, alert) -> None:
+        when = datetime.fromtimestamp(alert.at).strftime("%-I:%M %p").lower()
+        sent = self.home.notify_phones(f"{alert.reason}, {when}. Nobody should be home.", title="Away mode alert")
+        log.warning("AWAY ALERT: %s (sent to %d phone(s))", alert.reason, sent)
+        away.save_state(self.away)
+
+    def _handle_away(self, turn: Turn, text: str, ident, total: Stopwatch) -> bool:
+        """Arm, disarm, status; and while armed, any voice is a signal and must give the PIN. Before every other
+        handler: an armed house answers nobody until the PIN."""
+        a = self.away
+        if a is None:
+            return False
+        kind, pin, now = away.parse(text), away.spoken_pin(text), time.time()
+        is_adam = bool(ident is not None and ident.name
+                       and ident.name.lower() in {x.lower() for x in self.cfg.status.admins})
+        turn.verdict = "away"
+        if a.state in ("armed", "alert"):
+            if pin or kind == "disarm":
+                if not pin:
+                    self._say_turn(turn, "Say the PIN.", total, listen=True)
+                    return True
+                reply, alert = a.disarm(away.check_pin(pin), is_adam, now)
+                if alert:
+                    self._away_alert(alert)
+                away.save_state(a)
+                log.info("away: disarm attempt by %s -> %s", ident.name if ident else "unknown", reply)
+                self._say_turn(turn, reply, total, listen=a.state != "home")
+                return True
+            alert, _ = a.event(away.Event("voice", "Jarvis's room", now))
+            if alert:
+                self._away_alert(alert)
+            self._say_turn(turn, "Away mode is on. Say the PIN.", total, listen=True)
+            return True
+        if kind is None or (kind == "disarm" and a.state == "home"):
+            turn.verdict = ""
+            return False
+        if kind == "status":
+            reply = {"home": "Away mode is off.", "arming": "Away mode is arming."}[a.state]
+        elif kind == "disarm":
+            reply, _ = a.disarm(False, is_adam, now)
+        elif not is_adam:
+            reply = "Only Adam can turn on away mode, and I don't recognise your voice."
+        elif not away.has_pin():
+            reply = "Set a PIN first. On the computer, run python -m homeai.away set-pin."
+        else:
+            try:
+                rooms = away_watch.rooms_with_motion(self.home.client.states(), (self.cfg.away.here,))
+            except HAError:
+                rooms = []
+            reply = a.arm(now, bool(rooms), force=kind == "force")
+            if a.state == "home" and rooms:
+                reply = (f"Someone still seems to be home: motion in {', '.join(rooms)}. "
+                         f"Say arm anyway to arm it.")
+            self._away_sensors = away_watch.Sensors()       # a fresh baseline for this trip
+        away.save_state(a)
+        log.info("away: %s -> %s", kind, reply)
+        self._say_turn(turn, reply, total)
+        return True
+
+    # -- reminders and messages (homeai/reminders.py) ---------------------------------------------------------
+
+    def _start_reminders(self) -> None:
+        if not self.cfg.reminders.enabled:
+            return
+        self.reminders = reminders.Store()
+        threading.Thread(target=self._watch_reminders, name="reminders", daemon=True).start()
+
+    def _reminder_moment(self) -> bool:
+        window = parse_quiet_hours(self.cfg.home.doorbell_quiet_hours)
+        return reminders.quiet_moment(
+            speaking=self.tts.speaking, capturing=self.machine.state == State.LISTENING,
+            queue_empty=self._queue.empty(), since_turn_s=time.monotonic() - self._last_turn_end,
+            art_active=self._long_capture(),
+            quiet_hours=in_quiet_hours(window, datetime.now().time()))
+
+    def _watch_reminders(self) -> None:
+        """Every 2 s: a due reminder at a quiet moment goes through the worker queue, so it never talks over a
+        turn (the worker handles one thing at a time)."""
+        while not self._stop.wait(2.0):
+            try:
+                if (self.reminders.due(time.time()) and not self._reminder_queued.is_set()
+                        and self._reminder_moment()):
+                    self._reminder_queued.set()
+                    self._queue.put_nowait((None, "reminder", None))
+            except queue.Full:
+                self._reminder_queued.clear()
+            except Exception:  # noqa: BLE001 - this thread must never die
+                log.exception("reminder watcher error")
+
+    def _speak_due_reminders(self) -> None:
+        self._reminder_queued.clear()
+        now = time.time()
+        due = self.reminders.due(now)
+        if not due or not self._reminder_moment_for_worker():
+            return
+        words = reminders.reminder_words(due, now)
+        log.info("reminder: %s", words)
+        self._speak(words)
+        self.reminders.mark(due, now)
+        self._ack_ids = [i.id for i in due]
+        self._last_turn_end = time.monotonic()
+        time.sleep(FOLLOWUP_SETTLE_S)
+        self._followup_armed.set()
+        self._end_turn_state()
+
+    def _reminder_moment_for_worker(self) -> bool:
+        """Re-checked by the worker: something may have started since the watcher queued it."""
+        window = parse_quiet_hours(self.cfg.home.doorbell_quiet_hours)
+        return not self._long_capture() and not in_quiet_hours(window, datetime.now().time())
+
+    def _handle_reminders(self, turn: Turn, text: str, source: str, ident, total: Stopwatch) -> bool:
+        if self.reminders is None:
+            return False
+        acks, self._ack_ids = self._ack_ids, []
+        if acks and source == "followup" and reminders.is_ack(text):
+            self.reminders.ack(acks, time.time())
+            turn.verdict = "reminder-ack"
+            self._say_turn(turn, "OK.", total)
+            return True
+        names = self.voice_id.registry.names() if self.voice_id is not None else []
+        speaker = ident.name if ident is not None else None
+        now = time.time()
+        req = reminders.parse(text, speaker, names, now)
+        if req is None:
+            return False
+        turn.verdict = "reminder"
+        self._say_turn(turn, self._reminder_reply(req, speaker, ident, now), total)
+        return True
+
+    def _reminder_reply(self, req, speaker: str | None, ident, now: float) -> str:
+        R, store = reminders, self.reminders
+        if isinstance(req, R.Reply):
+            return req.text
+        if isinstance(req, R.SetItem):
+            item = store.add(req, speaker)
+            if item is None:
+                return f"{req.to} already has {R.MAX_PENDING} things waiting; that's my limit."
+            log.info("reminder set by %s: %s", speaker or "unknown", item)
+            return R.confirm(item, speaker, now)
+        if speaker is None:
+            return "I don't know your voice yet, so I can't tell which reminders are yours."
+        if isinstance(req, R.Listing):
+            return R.listing_words(store.mine(speaker), speaker, now)
+        if isinstance(req, R.Cancel):
+            gone = store.cancel(speaker, req.words)
+            return f"Cancelled: {gone.text}." if gone else f"I can't find a reminder about {req.words}."
+        if isinstance(req, R.DidGet):
+            last = store.last_message(speaker, req.who)
+            if last is None:
+                return f"You haven't left {req.who} a message."
+            if last.delivered_at:
+                return f"Yes, {req.who} heard it at {R.clock_words(last.delivered_at, now)}."
+            return f"Not yet. I'll tell {req.who} the next time I hear them."
+        if isinstance(req, R.ReadMine):
+            mine = store.messages_for(speaker)
+            if not mine:
+                return "You have no messages."
+            if not R.strict_match(ident, speaker, self.cfg.reminders.strict_score, self.cfg.reminders.strict_margin):
+                return "I'm not sure enough it's you to read your messages. Try again a little closer."
+            store.mark(mine, now)
+            return " ".join(f"From {i.sender or 'someone'}: {i.text}." for i in mine)
+        return "Sorry, I didn't follow that."
+
+    def _messages_after_turn(self) -> None:
+        """After answering someone: their messages and unacknowledged reminders, only on the strict voice bar.
+        Below it, if they're the best match, just "I have a message for Ani" (at most hourly)."""
+        ident, self._turn_ident = self._turn_ident, None
+        if self.reminders is None or ident is None:
+            return
+        try:
+            now, cfg = time.time(), self.cfg.reminders
+            who = ident.name or getattr(ident, "best", None)
+            if not who:
+                return
+            msgs, again = self.reminders.messages_for(who), self.reminders.to_repeat(who, now)
+            if not msgs and not again:
+                return
+            if reminders.strict_match(ident, who, cfg.strict_score, cfg.strict_margin):
+                words = " ".join(w for w in (reminders.message_words(msgs), reminders.reminder_words(again, now)) if w)
+                self.reminders.mark([m for m in msgs if not m.private] + again, now)
+                for m in msgs:
+                    if m.private:
+                        m.hinted_at = now
+                self.reminders.save()
+            elif msgs and all(m.hinted_at is None or now - m.hinted_at >= reminders.HINT_EVERY_S for m in msgs):
+                words = f"I have a message for {who}."
+                for m in msgs:
+                    m.hinted_at = now
+                self.reminders.save()
+            else:
+                return
+            log.info("messages for %s: %s", who, words)
+            self._speak(words)
+        except Exception:  # noqa: BLE001 - a message problem never breaks a turn
+            log.exception("delivering messages failed")
+
     def _handle_repair(self, turn: Turn, text: str, ident, total: Stopwatch) -> bool:
         """'Fix the network' / 'fix your sound' / 'check your machine' (homeai/health.py): checks and repairs
         built here, never by the agent. Admins only: the repairs reset the Wi-Fi card for the whole house."""
@@ -993,6 +1244,7 @@ class VoiceAssistant(VoiceIdTurns):
         """Every turn ends here: its total time, then its transcript line."""
         turn.total_ms = total.ms()
         self.transcript.write(turn)
+        self._last_turn_end = time.monotonic()
 
     def _say_turn(self, turn: Turn, text: str, total: Stopwatch, listen: bool = False) -> None:
         """Speak a fixed reply, log the turn, and optionally listen without
@@ -1005,6 +1257,8 @@ class VoiceAssistant(VoiceIdTurns):
         if listen:
             time.sleep(FOLLOWUP_SETTLE_S)
             self._followup_armed.set()
+        else:
+            self._messages_after_turn()
 
     def _deliver(self, turn: Turn, spoken: str, total: Stopwatch) -> None:
         """Speak a finished reply within the spoken budget, then log it."""
@@ -1032,7 +1286,10 @@ class VoiceAssistant(VoiceIdTurns):
             turn.tts_first_audio_ms, turn.tts_ms, turn.attempts,
         )
         self.transcript.write(turn)
+        self._last_turn_end = time.monotonic()
         self._maybe_listen_for_reply(spoken)
+        if not self._followup_armed.is_set():
+            self._messages_after_turn()
 
     def _maybe_listen_for_reply(self, spoken: str) -> None:
         """Open a wake-word-free window if the reply just asked a question.
@@ -1062,6 +1319,8 @@ class VoiceAssistant(VoiceIdTurns):
         self._start_voice_id()
         self._start_home()
         self._start_status()
+        self._start_reminders()
+        self._start_away()
         threading.Thread(target=boot_outages.check_at_start, name="boot-outages", daemon=True).start()
         if self.art is not None:
             self.art.adopt()        # art mode left on from before a restart still idles back to voice
