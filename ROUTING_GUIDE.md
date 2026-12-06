@@ -2251,3 +2251,8 @@ PCI function reset) and a final "I've given up" state that a person hears about.
 - systemd's 150 s TimeoutStartSec killed a reload half-way; give a oneshot the time its slowest step needs.
 - Jarvis's unit has NoNewPrivileges=true, so neither setuid nor sudo can work for his repairs. Root actions go
   through fixed, argument-less units that a polkit rule lets adam start (D-Bus, not exec).
+
+2026-12-04: A system service that uses the desktop's audio server must expect to start before it exists. homeai's
+first start at boot fails in PortAudio init until the desktop login brings PipeWire up. The fix is to keep
+retrying (`StartLimitIntervalSec=0`, `RestartSec=15`), not to order units: a system unit can't wait for a user
+session. Verified at the 12-04 boot: one failure, ready 16 s later.

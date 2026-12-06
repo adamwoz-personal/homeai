@@ -349,6 +349,13 @@ at once) and `homeai-fix-dns` (restart systemd-resolved). User adam may start on
 `sudo tools/net/install_wifi_watchdog.sh`. Check the rule as adam: `systemctl start homeai-fix-dns`
 (no password prompt means it works). Logs: `journalctl -u homeai-fix-wifi -u homeai-fix-dns`.
 
+**Jarvis down after a reboot (2026-11-28 / 12-04).** At boot, PortAudio's init needs a PulseAudio
+(PipeWire) connection, and that only exists once the desktop login has started. The first start fails in
+`self.mic.start()`. The old unit gave up after a few quick failures. The drop-in
+`/etc/systemd/system/homeai.service.d/retry.conf` (`StartLimitIntervalSec=0`, `RestartSec=15`) keeps
+retrying. Verified on 2026-12-04: it failed at 10:29:45, restarted at 10:30:00 and was ready at 10:30:01. If
+he's down anyway: `systemctl status homeai`, then `systemctl restart homeai` (no sudo; polkit).
+
 **Jarvis is silent: `aplay: audio open error: Device or resource busy` (2026-12-04).** Something else
 (PipeWire, for desktop audio) held his analog output, `plughw:2,0`. He now recovers by himself. First he
 suspends the PipeWire sink on that card (`pactl suspend-sink <sink> 1`). If it's still busy, he plays
