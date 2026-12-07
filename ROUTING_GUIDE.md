@@ -2256,3 +2256,11 @@ PCI function reset) and a final "I've given up" state that a person hears about.
 first start at boot fails in PortAudio init until the desktop login brings PipeWire up. The fix is to keep
 retrying (`StartLimitIntervalSec=0`, `RestartSec=15`), not to order units: a system unit can't wait for a user
 session. Verified at the 12-04 boot: one failure, ready 16 s later.
+
+2026-12-06/07: Three small traps while building reminders, away mode and handle_text:
+- `now - (self.arming_since or now)` treats a timestamp of 0 as "unset". The tests start their fake clock at 0,
+  so it only showed there. Compare with `is None`.
+- A thread started from `_start_status()` ran inside a daemon unit test and wrote a real file under
+  ~/.local/share. Start side-effecting threads from `start()`, which tests don't call.
+- Renaming a variable that mutant patterns name (`transcript.text` -> `text`) made 13 mutants STALE at once.
+  After a rename, grep check_mutants.sh for the old name before running the gate.
