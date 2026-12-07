@@ -28,7 +28,7 @@ import sys
 import threading
 import time
 from datetime import datetime
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -61,6 +61,7 @@ from .wake import CaptureMachine, State, build_detector
 from . import away, away_watch, boot_outages, home_intents, reminders
 from .ha_client import HAError, HAUnavailable
 from .doorbell import DoorbellWatcher, in_quiet_hours, parse_quiet_hours
+from .speaker import Identification
 from .home import EchoQuiet, HomeError, build_home, run_intent
 from . import voice_id as vid
 from .voice_id_turns import VoiceIdTurns
@@ -119,6 +120,14 @@ def _is_leave(text: str) -> bool:
         return False
     return intent is not None and intent.kind == "leave"
 
+@dataclass(frozen=True)
+class TextReply:
+    """What handle_text returns: the words Jarvis would have said, and how the turn was handled."""
+    text: str
+    verdict: str
+    ok: bool = True
+
+
 class VoiceAssistant(VoiceIdTurns):
     def __init__(self, cfg: Config | None = None) -> None:
         self.cfg = cfg or load()
@@ -157,6 +166,7 @@ class VoiceAssistant(VoiceIdTurns):
         self._ack_ids: list[str] = []   # reminders just said; "got it" in the follow-up acknowledges them
         self._last_turn_end = 0.0
         self._reminder_queued = threading.Event()
+        self._capture: list[str] | None = None   # set during a typed-text turn: replies collected, not spoken
         # Unknown voices heard in passing, in memory only, so Jarvis can offer to learn one.
         self._strangers = vid.StrangerPool()
         self._offer_voice = None        # the pooled voice an offered enrolment belongs to
@@ -364,6 +374,9 @@ class VoiceAssistant(VoiceIdTurns):
                 if source == "say":                 # a fixed line from a watcher thread, e.g. away mode
                     self._speak(preroll)
                     continue
+                if source == "text":                # handle_text from another thread (the app gateway)
+                    self._handle_text_now(*preroll)
+                    continue
                 self._handle(audio, source, preroll)
             except Exception:  # noqa: BLE001 - never let one turn kill the service
                 log.exception("unhandled error processing utterance")
@@ -395,6 +408,9 @@ class VoiceAssistant(VoiceIdTurns):
         listener perceives. Total elapsed time is dominated by the length of
         the sentence being spoken and is not a delay.
         """
+        if self._capture is not None:                       # a typed-text turn (handle_text): no sound
+            self._capture.append(text)
+            return 0.0
         listener = self._start_interrupt_listener(text) if chunked else None
         self.presence.state("speaking")
         self.presence.caption("jarvis", text)
@@ -501,29 +517,75 @@ class VoiceAssistant(VoiceIdTurns):
         self.presence.caption("user", transcript.text)
 
         ident, emb = self._identify(audio, turn)
+        self._handle_turn(turn, transcript.text, source, audio, ident, emb, total, stage)
+
+    def handle_text(self, text: str, speaker: str | None, channel: str = "app",
+                    timeout_s: float = 180.0) -> TextReply:
+        """Answer typed text the way a spoken turn would be answered, without speaking
+        (REMOTE_APP_PLAN Phase 1: the gateway calls this). Safe from any thread: it goes through the worker
+        queue, so it never interleaves with a voice turn. ``speaker`` is the logged-in person (the login is the
+        proof of identity, not a voice). The house is read-only from outside (D2): away mode, repairs, art and
+        house commands are skipped. NOTE for Phase 5: the agent's own tools are not restricted here; the
+        gateway must not call this for roles that may not use them."""
+        if not text or not text.strip():
+            return TextReply("", "empty", ok=False)
+        box: dict = {}
+        done = threading.Event()
+        try:
+            self._queue.put((None, "text", (text.strip(), speaker, channel, box, done)), timeout=5)
+        except queue.Full:
+            return TextReply("I'm busy right now; try again in a moment.", "busy", ok=False)
+        if not done.wait(timeout_s):
+            return TextReply("That took too long; try again.", "timeout", ok=False)
+        return box["reply"]
+
+    def _handle_text_now(self, text: str, speaker: str | None, channel: str, box: dict, done) -> None:
+        """Worker side of handle_text."""
+        turn, total, stage = Turn(source=channel), Stopwatch(), Stopwatch()
+        turn.heard = text
+        ident = Identification(speaker, 1.0, speaker, 1.0) if speaker else None
+        self._capture = []
+        try:
+            log.info("typed (%s, %s): %s", channel, speaker or "unknown", text)
+            self._handle_turn(turn, text, channel, None, ident, None, total, stage, house=False)
+            box["reply"] = TextReply(" ".join(t for t in self._capture if t), turn.verdict, ok=turn.ok)
+        except Exception:  # noqa: BLE001 - the caller gets an answer either way
+            log.exception("typed turn failed")
+            box["reply"] = TextReply(MSG_AGENT_ERROR, "error", ok=False)
+        finally:
+            self._capture = None
+            done.set()
+
+    def _handle_turn(self, turn: Turn, text: str, source: str, audio, ident, emb, total: Stopwatch,
+                     stage: Stopwatch, house: bool = True) -> None:
+        """Everything after speech-to-text and voice ID: the same for a spoken turn and typed text
+        (``handle_text``). ``audio`` is None for text: the steps that need the recording are skipped.
+        ``house`` False (text from outside, REMOTE_APP_PLAN D2: read-only) skips away mode, repairs, art and
+        house commands."""
         self._turn_ident = ident
-        if self._handle_away(turn, transcript.text, ident, total):
+        if house and self._handle_away(turn, text, ident, total):
             return
-        if self._handle_wake_recording(turn, transcript.text, source, audio, ident, total):
+        if audio is not None and self._handle_wake_recording(turn, text, source, audio, ident, total):
             return
-        if self._handle_voice_id(turn, transcript.text, source, audio, ident, emb, total):
+        if audio is not None and self._handle_voice_id(turn, text, source, audio, ident, emb, total):
             return
         if ident is not None:
             self.memory.switch_speaker(ident.name)
-        self._pending_offer = self._pool_stranger(source, audio, ident, emb)
+        if audio is not None:
+            self._pending_offer = self._pool_stranger(source, audio, ident, emb)
 
-        if self._handle_memory(turn, transcript.text, total):
+        if self._handle_memory(turn, text, total):
             return
 
-        if self._handle_reminders(turn, transcript.text, source, ident, total):
+        if self._handle_reminders(turn, text, source, ident, total):
             return
 
         # "Stop", "quiet", "I'm not talking to you". After a barge-in the mic
         # stays open for a follow-up question, but the interruption is often
         # the whole point. Querying the agent here would answer a question
         # nobody asked and produce more speech to interrupt.
-        if is_dismissal(transcript.text, self.cfg.wake.model):
-            log.info("dismissal: %r - staying quiet", transcript.text)
+        if is_dismissal(text, self.cfg.wake.model):
+            log.info("dismissal: %r - staying quiet", text)
             self._held.clear()
             turn.verdict = "dismissed"
             turn.reply = ""
@@ -535,12 +597,12 @@ class VoiceAssistant(VoiceIdTurns):
         # would produce a different answer rather than the remainder.
         now = time.monotonic()
         if self._held.pending(now):
-            if is_continue_request(transcript.text):
+            if is_continue_request(text):
                 log.info("continuing held reply")
                 turn.verdict = "continued"
                 self._deliver(turn, self._held.take(now), total)
                 return
-            if is_decline(transcript.text):
+            if is_decline(text):
                 log.info("declined the rest of the reply")
                 self._held.clear()
                 turn.verdict = "declined"
@@ -555,20 +617,20 @@ class VoiceAssistant(VoiceIdTurns):
         # thanks and goodbyes are good manners and get a reply from the model,
         # held to one sentence: without that, "thank you" was taken as a cue
         # to keep talking (23 s, live 2026-10-03).
-        if is_pleasantry_only(transcript.text):
+        if is_pleasantry_only(text):
             in_conversation = bool(self.memory.recent())
-            fallback = "" if is_hallucination_only(transcript.text) or not (
-                in_conversation or is_goodnight(transcript.text)) else closing_reply(transcript.text)
+            fallback = "" if is_hallucination_only(text) or not (
+                in_conversation or is_goodnight(text)) else closing_reply(text)
             self._held.clear()
             if not fallback:
                 log.info("pleasantry with no conversation in progress: %r - staying quiet",
-                         transcript.text)
+                         text)
                 turn.verdict = "pleasantry"
                 self._end_turn(turn, total)
                 return
             turn.verdict = "closing"
             stage.reset()
-            reply = self.agent.ask(transcript.text, hint=CLOSING_HINT)
+            reply = self.agent.ask(text, hint=CLOSING_HINT)
             turn.agent_ms = stage.ms()
             turn.attempts = reply.attempts
             ack = one_sentence(normalise_for_speech(sanitise_for_speech(reply.text))) \
@@ -577,7 +639,7 @@ class VoiceAssistant(VoiceIdTurns):
                 log.warning("closing reply unusable (%s); using %r",
                             reply.error or "empty", fallback)
                 ack = fallback
-            log.info("closing %r - %s", transcript.text, ack)
+            log.info("closing %r - %s", text, ack)
             turn.reply = ack
             stage.reset()
             turn.tts_first_audio_ms = self._speak(ack)
@@ -585,20 +647,20 @@ class VoiceAssistant(VoiceIdTurns):
             self._end_turn(turn, total)
             return
 
-        if self._handle_status(turn, transcript.text, ident, total):
+        if self._handle_status(turn, text, ident, total):
             return
 
-        if self._handle_repair(turn, transcript.text, ident, total):
+        if house and self._handle_repair(turn, text, ident, total):
             return
 
-        if self._handle_art(turn, transcript.text, ident, total, emb, audio):
+        if house and self._handle_art(turn, text, ident, total, emb, audio):
             return
 
-        if self._handle_home(turn, transcript.text, source, total):
+        if house and self._handle_home(turn, text, source, total):
             return
 
-        if is_trailing_fragment(transcript.text):
-            log.info("fragment: %r - probably not addressed to me", transcript.text)
+        if is_trailing_fragment(text):
+            log.info("fragment: %r - probably not addressed to me", text)
             turn.verdict = "fragment"
             stage.reset()
             self._speak(MSG_FRAGMENT)
@@ -607,11 +669,11 @@ class VoiceAssistant(VoiceIdTurns):
             self._end_turn(turn, total)
             return
 
-        verdict = check_utterance(transcript.text)
+        verdict = check_utterance(text)
         if verdict.verdict in (Verdict.REFUSE, Verdict.CONFIRM):
             # Confirmation dialogue is Phase 4. Until then, refuse rather than
             # silently performing a state-changing action.
-            log.warning("refused (%s): %s", verdict.reason, transcript.text)
+            log.warning("refused (%s): %s", verdict.reason, text)
             turn.ok = False
             turn.verdict = verdict.verdict.value
             turn.error = verdict.reason
@@ -625,9 +687,9 @@ class VoiceAssistant(VoiceIdTurns):
         turn.verdict = Verdict.ALLOW.value
         stage.reset()
         # Snapshot before asking: the agent client adds this reply to memory.
-        earlier = [] if asks_to_repeat(transcript.text) else \
+        earlier = [] if asks_to_repeat(text) else \
             [e.assistant for e in self.memory.recent()]
-        reply = self.agent.ask(transcript.text)
+        reply = self.agent.ask(text)
         turn.agent_ms = stage.ms()
         turn.attempts = reply.attempts
         if not reply.ok:
@@ -1254,10 +1316,10 @@ class VoiceAssistant(VoiceIdTurns):
         turn.tts_first_audio_ms = self._speak(text)
         turn.tts_ms = stage.ms()
         self._end_turn(turn, total)
-        if listen:
+        if listen and self._capture is None:
             time.sleep(FOLLOWUP_SETTLE_S)
             self._followup_armed.set()
-        else:
+        elif not listen:
             self._messages_after_turn()
 
     def _deliver(self, turn: Turn, spoken: str, total: Stopwatch) -> None:
@@ -1287,7 +1349,8 @@ class VoiceAssistant(VoiceIdTurns):
         )
         self.transcript.write(turn)
         self._last_turn_end = time.monotonic()
-        self._maybe_listen_for_reply(spoken)
+        if self._capture is None:
+            self._maybe_listen_for_reply(spoken)
         if not self._followup_armed.is_set():
             self._messages_after_turn()
 
