@@ -273,8 +273,17 @@ class Scene {
     this.face = new FaceMotion(seed);
   }
   setState(name) { if (name in LOOK) this.state = name; }
-  play(data, start) { this.utterances.push(new Utterance(data, start)); this.utterances.sort((a, b) => a.start - b.start); }
-  stop() { this.utterances = []; }
+  play(data, start) {
+    this.latest = new Utterance(data, start);
+    this.utterances.push(this.latest); this.utterances.sort((a, b) => a.start - b.start);
+  }
+  /** Move the latest reply's timing by dt seconds (the phone learns when its audio really started only later). */
+  shiftLast(dt) {
+    if (!this.latest || !this.utterances.includes(this.latest)) return;
+    this.latest.start += dt; this.latest.end += dt;
+    this.utterances.sort((a, b) => a.start - b.start);
+  }
+  stop() { this.utterances = []; this.latest = null; }
   speakingAt(t) { return this.utterances.some(u => u.start <= t && t < u.end); }
   openTarget(t) { for (const u of this.utterances) if (u.start <= t && t < u.end) return u.opennessAt(t); return 0.0; }
   bandsAt(t) { for (const u of this.utterances) if (u.start <= t && t < u.end) return u.bandsAt(t); return [0.0, 0.0]; }
@@ -554,6 +563,14 @@ class Avatar {
     clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => { if (!this.scene.speakingAt(this.now())) this.scene.setState("idle"); },
       Math.max(0, (end - this.now()) * 1000 + 300));
+  }
+  shift(dt) {
+    this.scene.shiftLast(dt);
+    const u = this.scene.latest;
+    if (!u) return;
+    clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => { if (!this.scene.speakingAt(this.now())) this.scene.setState("idle"); },
+      Math.max(0, (u.end - this.now()) * 1000 + 300));
   }
   stop() { this.scene.stop(); this.scene.setState("idle"); }
   start() {

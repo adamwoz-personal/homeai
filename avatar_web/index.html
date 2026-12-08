@@ -15,6 +15,7 @@
       setState: (s) => avatar.setState(s),
       play: (timeline, delayS) => avatar.play(timeline, delayS || 0),
       stop: () => avatar.stop(),
+      shift: (dt) => avatar.shift(dt),          // correct the latest reply's start once its audio timestamp settles
       pause: () => avatar.pause(),
       resume: () => avatar.start(),
       // measurement (tools/remote/probe_phone_avatar.py): canvas size and frame timings since the last reset

@@ -1223,6 +1223,7 @@ MUTANTS=(
   "webjs-pulse-no-swell|avatar_web/avatar.js|s/      this.swell += (low - this.swell) \* k;/      this.swell = low;/|tests/test_avatar_web.py"
   "webjs-gaze-limit|avatar_web/avatar.js|s/const GAZE_LIMIT = 1.0, HEAD_LIMIT = 0.2;/const GAZE_LIMIT = 1.0, HEAD_LIMIT = 0.5;/|tests/test_avatar_web.py"
   "webjs-stats-no-window|avatar_web/avatar.js|s/    if (this.t.length > this.size) { this.t.shift(); this.cpu.shift(); }/    if (false) { }/|tests/test_avatar_web.py"
+  "webjs-shift-start-only|avatar_web/avatar.js|s/    this.latest.start += dt; this.latest.end += dt;/    this.latest.start += dt;/|tests/test_avatar_web.py"
   "webjs-stats-fps-off-by-one|avatar_web/avatar.js|s/fps: (n - 1) \/ (this.t\[n - 1\] - this.t\[0\])/fps: n \/ (this.t[n - 1] - this.t[0])/|tests/test_avatar_web.py"
   "golden-any-pose|tools/avatar/golden_web.py|s/ and nearest == pose$//|tests/test_avatar_web.py"
   "golden-any-light|tools/avatar/golden_web.py|s/ and abs(light - 1) <= LIGHT_TOL and nearest == pose/ and nearest == pose/|tests/test_avatar_web.py"

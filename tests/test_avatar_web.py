@@ -152,6 +152,14 @@ def test_frame_stats_keep_the_last_frames_and_measure_them(js):
     close([s["cpu_p50"], s["cpu_p95"]], [3.0, 9.0])
 
 
+def test_a_shifted_reply_moves_its_whole_mouth(js):
+    rows = js["shift"]
+    for a, b, sa, sb in rows:
+        close(a, b)
+        assert sa == sb
+    assert rows[0][2] is False and rows[1][2] is True and rows[-1][2] is True   # starts and ends 90 ms later
+
+
 def test_export_holds_the_renderers_buffers():
     asset = tour.golden_asset()
     meta, blob = web_export.build(asset)

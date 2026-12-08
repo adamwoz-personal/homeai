@@ -24,4 +24,9 @@ out.speech = [9.9, 10.2, 10.3, 10.6, 10.7, 11.5].map(t => { const f = s2.frame(t
 const fs = new A.FrameStats(4);
 input.stats.forEach(([t, c]) => fs.add(t, c));
 out.stats = fs.summary();
+// a reply told to start at 10.0 and corrected 0.09 s later moves its whole mouth with it
+const s3 = new A.Scene(), s4 = new A.Scene();
+const tl = { duration_ms: 1000, visemes: [[0, "AA", 1.0], [500, "PP", 1.0], [900, "rest", 0.0]] };
+s3.play(tl, 10.0); s3.shiftLast(0.09); s4.play(tl, 10.09);
+out.shift = [10.05, 10.3, 10.62, 11.05, 11.08].map(t => [s3.openTarget(t), s4.openTarget(t), s3.speakingAt(t), s4.speakingAt(t)]);
 console.log(JSON.stringify(out));
