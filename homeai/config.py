@@ -118,6 +118,9 @@ class SttConfig:
     timeout_s: float = field(default_factory=lambda: _env_float("HOMEAI_STT_TIMEOUT", 30.0))
     # Transcripts shorter than this are treated as noise and discarded.
     min_chars: int = field(default_factory=lambda: _env_int("HOMEAI_STT_MIN_CHARS", 2))
+    # whisper's initial prompt: local names it should spell right (tools/bench_whisper_prompt.py: "Sautee
+    # Nacoochee, Lilburn, Georgia." took Piper clips from 15/24 to 24/24, silence still empty, +38 ms). Empty = none.
+    prompt: str = field(default_factory=lambda: _env_str("HOMEAI_WHISPER_PROMPT", ""))
 
 
 @dataclass(frozen=True)

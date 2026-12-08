@@ -78,7 +78,7 @@ class Transcriber:
         return True, ""
 
     def _command(self, wav_path: Path) -> list[str]:
-        return [
+        cmd = [
             str(self._cfg.binary),
             "-m", str(self._cfg.model),
             "-f", str(wav_path),
@@ -86,6 +86,10 @@ class Transcriber:
             "-nt",          # no timestamps
             "--no-prints",  # keep stdout to the transcript alone
         ]
+        prompt = getattr(self._cfg, "prompt", "")
+        if prompt:
+            cmd += ["--prompt", prompt]  # local names to spell right (SttConfig.prompt)
+        return cmd
 
     def transcribe_file(self, wav_path: Path) -> Transcript:
         ok, problem = self.available()

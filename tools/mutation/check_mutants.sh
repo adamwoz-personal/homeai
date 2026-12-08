@@ -1241,6 +1241,7 @@ MUTANTS=(
   "ha-probe-reaches-agent|homeai/daemon.py|s/        if probe:$/        if False:/|tests/test_handle_text.py"
   "ts-probe-dropped|homeai/remote/text_socket.py|s/        return {\*\*out, \"audio\": pcm, \"probe\": req.get(\"probe\") is True}/        return {**out, \"audio\": pcm, \"probe\": False}/|tests/test_text_socket.py"
   "talk-probe-dropped|homeai/remote/protocol.py|s/speech=True, probe=probe)/speech=True, probe=False)/|tests/test_remote_link.py"
+  "stt-prompt-ignored|homeai/stt.py|s/        if prompt:$/        if False:/|tests/test_stt_config.py"
   "webjs-stats-fps-off-by-one|avatar_web/avatar.js|s/fps: (n - 1) \/ (this.t\[n - 1\] - this.t\[0\])/fps: n \/ (this.t[n - 1] - this.t[0])/|tests/test_avatar_web.py"
   "golden-any-pose|tools/avatar/golden_web.py|s/ and nearest == pose$//|tests/test_avatar_web.py"
   "golden-any-light|tools/avatar/golden_web.py|s/ and abs(light - 1) <= LIGHT_TOL and nearest == pose/ and nearest == pose/|tests/test_avatar_web.py"

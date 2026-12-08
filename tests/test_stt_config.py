@@ -187,3 +187,16 @@ class TestConfigValidation:
     def test_ring_frames_derived(self) -> None:
         cfg = replace(AudioConfig(), sample_rate=16000, ring_seconds=30)
         assert cfg.ring_frames == 480000
+
+
+def test_a_whisper_prompt_is_passed_only_when_set(monkeypatch, tmp_path):
+    """Local names (tools/bench_whisper_prompt.py, 2026-12-08: 'Sautee Nacoochee' was heard as 'Satay Nakuchi')."""
+    from homeai.config import SttConfig
+    from homeai.stt import Transcriber
+    monkeypatch.delenv("HOMEAI_WHISPER_PROMPT", raising=False)
+    cmd = Transcriber(SttConfig())._command(tmp_path / "a.wav")
+    assert "--prompt" not in cmd
+    monkeypatch.setenv("HOMEAI_WHISPER_PROMPT", "Sautee Nacoochee, Lilburn, Georgia.")
+    cmd = Transcriber(SttConfig())._command(tmp_path / "a.wav")
+    assert cmd[cmd.index("--prompt") + 1] == "Sautee Nacoochee, Lilburn, Georgia."
+    assert cmd[cmd.index("-f") + 1] == str(tmp_path / "a.wav")             # the prompt never displaces the file

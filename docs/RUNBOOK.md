@@ -366,6 +366,7 @@ Only admins can chat in v1 (the agent's tools are not yet limited per role); oth
 | Replies but no voice | ffmpeg missing or failed (gateway log "opus encoding failed"); the face still moves without sound |
 | "Your login can't chat with me yet" | not an admin (v1 rule) |
 | "(I didn't catch that)" after holding the mic | nothing but noise was heard (`app audio (...): nothing heard` in Jarvis's log); recordings are never saved |
+| A place or name keeps being misheard | add it to `HOMEAI_WHISPER_PROMPT` in `.env` (comma list), check with `.venv/bin/python tools/bench_whisper_prompt.py` (names right, silence still empty), restart homeai |
 
 ## Status update
 
