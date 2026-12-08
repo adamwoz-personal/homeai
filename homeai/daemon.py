@@ -127,6 +127,7 @@ class TextReply:
     verdict: str
     ok: bool = True
     speech: object = None          # tts.SpeechClip when asked for (the phone's voice and mouth), else None
+    heard: str = ""                # handle_audio: what the recording was heard to say
 
 
 class VoiceAssistant(VoiceIdTurns):
@@ -378,6 +379,9 @@ class VoiceAssistant(VoiceIdTurns):
                 if source == "text":                # handle_text from another thread (the app gateway)
                     self._handle_text_now(*preroll)
                     continue
+                if source == "app_audio":           # handle_audio: the app's hold-to-talk recording
+                    self._handle_audio_now(*preroll)
+                    continue
                 self._handle(audio, source, preroll)
             except Exception:  # noqa: BLE001 - never let one turn kill the service
                 log.exception("unhandled error processing utterance")
@@ -540,23 +544,69 @@ class VoiceAssistant(VoiceIdTurns):
             return TextReply("That took too long; try again.", "timeout", ok=False)
         return box["reply"]
 
+    def handle_audio(self, pcm: bytes, speaker: str | None, channel: str = "app",
+                     timeout_s: float = 180.0, speech: bool = False, probe: bool = False) -> TextReply:
+        """The app's hold-to-talk (ANDROID_APP_V1_PLAN §11): int16 mono PCM at the room's sample rate, transcribed
+        on the worker by the room's own Transcriber (so the GPU is never shared between two transcriptions), then
+        answered exactly like ``handle_text``. ``heard`` says what was understood. The recording is never written
+        anywhere but the transcriber's own temporary file. ``probe``: only transcribe and read back what was heard,
+        never reaching the agent (probes must not let its tool calls run; ROUTING_GUIDE 2026-12-08)."""
+        if not pcm or len(pcm) % 2:
+            return TextReply("", "not_heard", ok=False)
+        box: dict = {}
+        done = threading.Event()
+        try:
+            self._queue.put((None, "app_audio", (pcm, speaker, channel, box, done, speech, probe)), timeout=5)
+        except queue.Full:
+            return TextReply("I'm busy right now; try again in a moment.", "busy", ok=False)
+        if not done.wait(timeout_s):
+            return TextReply("That took too long; try again.", "timeout", ok=False)
+        return box["reply"]
+
+    def _handle_audio_now(self, pcm: bytes, speaker: str | None, channel: str, box: dict, done,
+                          speech: bool = False, probe: bool = False) -> None:
+        """Worker side of handle_audio."""
+        try:
+            audio = np.frombuffer(pcm, dtype=np.int16)
+            transcript = self.stt.transcribe_audio(audio, self.cfg.audio.sample_rate)
+            text = transcript.text.strip() if transcript.ok else ""
+            if not text or is_hallucination_only(text):
+                log.info("app audio (%s): nothing heard", speaker or "unknown")
+                box["reply"] = TextReply("", "not_heard", ok=False)
+                done.set()
+                return
+        except Exception:  # noqa: BLE001 - the caller gets an answer either way
+            log.exception("app audio transcription failed")
+            box["reply"] = TextReply("", "not_heard", ok=False)
+            done.set()
+            return
+        log.info("app audio heard (%s)%s: %s", speaker or "unknown", " [probe]" if probe else "", text)
+        if probe:
+            said = f"I heard: {text}"
+            box["reply"] = TextReply(said, "probe", ok=True, speech=self.tts.clip(said) if speech else None,
+                                     heard=text)
+            done.set()
+            return
+        self._handle_text_now(text, speaker, channel, box, done, speech, heard=text)
+
     def _handle_text_now(self, text: str, speaker: str | None, channel: str, box: dict, done,
-                         speech: bool = False) -> None:
+                         speech: bool = False, heard: str = "") -> None:
         """Worker side of handle_text."""
         turn, total, stage = Turn(source=channel), Stopwatch(), Stopwatch()
         turn.heard = text
         ident = Identification(speaker, 1.0, speaker, 1.0) if speaker else None
         self._capture = []
         try:
-            log.info("typed (%s, %s): %s", channel, speaker or "unknown", text)
+            if not heard:
+                log.info("typed (%s, %s): %s", channel, speaker or "unknown", text)
             self._handle_turn(turn, text, channel, None, ident, None, total, stage, house=False)
             said = " ".join(t for t in self._capture if t)
             # Synthesised here, on the worker, so the voice engine is never used by two turns at once.
             box["reply"] = TextReply(said, turn.verdict, ok=turn.ok,
-                                     speech=self.tts.clip(said) if speech and said else None)
+                                     speech=self.tts.clip(said) if speech and said else None, heard=heard)
         except Exception:  # noqa: BLE001 - the caller gets an answer either way
             log.exception("typed turn failed")
-            box["reply"] = TextReply(MSG_AGENT_ERROR, "error", ok=False)
+            box["reply"] = TextReply(MSG_AGENT_ERROR, "error", ok=False, heard=heard)
         finally:
             self._capture = None
             done.set()
@@ -1445,7 +1495,7 @@ class VoiceAssistant(VoiceIdTurns):
             self._threads.append(thread)
         # The app gateway's way in (ANDROID_APP_V1_PLAN step 1); local, same-uid only. Off if it can't bind.
         from .remote.text_socket import TextSocket
-        self._text_socket = TextSocket(self.handle_text)
+        self._text_socket = TextSocket(self.handle_text, handle_audio=self.handle_audio)
         self._text_socket.start()
 
         log.info("voice assistant ready")

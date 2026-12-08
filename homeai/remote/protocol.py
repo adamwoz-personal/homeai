@@ -4,14 +4,18 @@
 # repository root. Converts to Apache-2.0 on 2030-09-15.
 """What home says to one phone, inside the Noise channel (REMOTE_APP_PLAN §6; ANDROID_APP_V1_PLAN steps 2, 7, 8).
 
-Plaintext is either a JSON envelope ``{"v": 1, "id", "type", "re", "body"}`` (starts with ``{``) or, home to phone
-only, a blob chunk ``0x03 | 16-byte blob id | u64 offset | bytes``.
+Plaintext is either a JSON envelope ``{"v": 1, "id", "type", "re", "body"}`` (starts with ``{``) or a blob chunk
+``0x03 | 16-byte blob id | u64 offset | bytes``: home to phone, Jarvis's voice; phone to home, a hold-to-talk
+recording (§11), in order, before the ``chat.audio`` that names it.
 
 v1 wires ``auth.login``, ``auth.resume``, ``auth.logout``, ``chat.send`` and ``ping``. Nothing but ``auth.*`` and
 ``ping`` before login. ``chat.send`` is admin-only in v1 (plan §5: the agent's own tools are not yet limited per
 role). A reply to ``chat.send`` is, in order:
   ``avatar.state`` thinking, ``chat.reply``, ``avatar.timeline`` (mouth keyframes and, if asked, the voice as an
   Ogg Opus blob), the blob's chunks, ``blob.end``.
+``chat.audio {audio: {blob, mime, size, sha256}, voice}`` (admin only, like chat.send) is answered the same way with
+``chat.heard {text}`` after ``avatar.state``; a recording nothing could be heard in gets ``error not_heard``.
+``probe: true`` (the app's debug test hook) is only transcribed and read back: it never reaches the agent.
 A resent ``id`` (the phone lost its connection) never runs again: the reply is sent again without the audio.
 """
 from __future__ import annotations
@@ -41,6 +45,9 @@ WORDS_PER_S = 2.6                # Piper's pace, for a timeline without a voice
 CHAT_ROLES = ("admin",)          # v1 (plan §5)
 CAPABILITIES = {"admin": ["chat", "voice"], "member": [], "child": []}
 PRE_AUTH = ("auth.login", "auth.resume", "ping")
+MAX_AUDIO = 160 * 1024           # a phone recording: 30 s of 32 kbit/s AAC with room to spare
+MAX_INBOUND = 2                  # recordings being received at once per session
+AUDIO_MIMES = ("audio/aac",)
 
 
 def envelope(type_: str, body: dict, re: str | None = None) -> bytes:
@@ -108,14 +115,18 @@ class Replays:
 
 
 Send = Callable[[bytes], Awaitable[None]]
+HOME_DOWN = {"text": "I can't reach Jarvis right now.", "verdict": "home_error", "ok": False, "speech": None}
 
 
 class Conversation:
     """One phone session after the handshake."""
 
     def __init__(self, accounts, ask: Callable, encode_audio: Callable[[bytes, int], bytes | None],
-                 replays: Replays, send: Send) -> None:
+                 replays: Replays, send: Send, *, ask_audio: Callable | None = None,
+                 decode_audio: Callable[[bytes], bytes | None] | None = None) -> None:
         self.accounts, self.ask, self.encode_audio = accounts, ask, encode_audio
+        self.ask_audio, self.decode_audio = ask_audio, decode_audio
+        self.inbound: OrderedDict[bytes, bytearray] = OrderedDict()
         self.replays, self.send = replays, send
         self.user: str | None = None
         self.name: str | None = None
@@ -125,6 +136,9 @@ class Conversation:
         self.closed = False
 
     async def handle(self, plain: bytes) -> None:
+        if plain[:1] == bytes([BLOB]):
+            await self.chunk(plain)
+            return
         msg = parse(plain)
         if isinstance(msg, bytes):
             await self.send(msg)
@@ -134,7 +148,7 @@ class Conversation:
             await self.send(error("unauthenticated", mid))
             return
         handler = {"auth.login": self.login, "auth.resume": self.resume, "auth.logout": self.logout,
-                   "chat.send": self.chat, "ping": self.ping}.get(kind)
+                   "chat.send": self.chat, "chat.audio": self.chat_audio, "ping": self.ping}.get(kind)
         if handler is None:
             await self.send(error("invalid", mid, "unknown type"))
             return
@@ -197,10 +211,7 @@ class Conversation:
         if len(text) > MAX_TEXT:
             await self.send(error("too_large", mid))
             return
-        done = self.replays.get(self.device, mid)
-        if done is not None:
-            for data in done:                       # [] while the first one is still running: say nothing
-                await self.send(data)
+        if await self._replayed(mid):
             return
         self.replays.start(self.device, mid)
         await self.send(envelope("avatar.state", {"state": "thinking"}, mid))
@@ -208,7 +219,77 @@ class Conversation:
             reply = await asyncio.to_thread(self.ask, text.strip(), self.name, speech=True)
         except Exception:  # noqa: BLE001 - Jarvis down or the socket gone
             log.exception("ask failed")
-            reply = {"text": "I can't reach Jarvis right now.", "verdict": "home_error", "ok": False, "speech": None}
+            reply = HOME_DOWN
+        await self._answer(mid, reply, voice, [])
+
+    async def _replayed(self, mid: str) -> bool:
+        done = self.replays.get(self.device, mid)
+        if done is None:
+            return False
+        for data in done:                           # [] while the first one is still running: say nothing
+            await self.send(data)
+        return True
+
+    # -- hold-to-talk (§11) --------------------------------------------------------------------------------------
+    async def chunk(self, plain: bytes) -> None:
+        """A piece of a recording. Kept only for a logged-in person who may chat, in order, within MAX_AUDIO."""
+        if self.user is None or self.role not in CHAT_ROLES or len(plain) < 25:
+            await self.send(error("forbidden" if self.user is not None else "unauthenticated"))
+            return
+        blob, offset, data = plain[1:17], struct.unpack(">Q", plain[17:25])[0], plain[25:]
+        buf = self.inbound.get(blob)
+        if buf is None:
+            while len(self.inbound) >= MAX_INBOUND:
+                self.inbound.popitem(last=False)    # an abandoned recording makes room
+            buf = self.inbound[blob] = bytearray()
+        if offset != len(buf) or len(buf) + len(data) > MAX_AUDIO:
+            del self.inbound[blob]
+            await self.send(error("too_large" if offset == len(buf) else "invalid"))
+            return
+        buf += data
+
+    async def chat_audio(self, mid: str, body: dict) -> None:
+        meta, voice, probe = body.get("audio"), body.get("voice") is True, body.get("probe") is True
+        if self.role not in CHAT_ROLES:
+            await self.send(error("forbidden", mid))
+            return
+        if self.ask_audio is None or self.decode_audio is None:
+            await self.send(error("unsupported", mid))
+            return
+        try:
+            blob = bytes.fromhex(meta["blob"]) if isinstance(meta, dict) and isinstance(meta.get("blob"), str) else b""
+        except ValueError:
+            blob = b""
+        data = self.inbound.pop(blob, None)
+        if await self._replayed(mid):              # a resend after a drop: the chunks came again, the answer doesn't
+            return
+        if (len(blob) != 16 or data is None or meta.get("mime") not in AUDIO_MIMES or meta.get("size") != len(data)
+                or meta.get("sha256") != hashlib.sha256(data).hexdigest()):
+            await self.send(error("invalid", mid))
+            return
+        self.replays.start(self.device, mid)
+        await self.send(envelope("avatar.state", {"state": "thinking"}, mid))
+        pcm = await asyncio.to_thread(self.decode_audio, bytes(data))
+        if not pcm:
+            reply = {"text": "", "verdict": "not_heard", "ok": False, "speech": None, "heard": ""}
+        else:
+            try:
+                reply = await asyncio.to_thread(self.ask_audio, pcm, self.name, speech=True, probe=probe)
+            except Exception:  # noqa: BLE001 - Jarvis down or the socket gone
+                log.exception("ask_audio failed")
+                reply = HOME_DOWN
+        if reply.get("verdict") == "not_heard":
+            sent = error("not_heard", mid)
+            await self.send(sent)
+            self.replays.record(self.device, mid, [sent])
+            return
+        heard = envelope("chat.heard", {"text": reply.get("heard") or ""}, mid)
+        await self.send(heard)
+        await self._answer(mid, reply, voice, [heard])
+
+    # -- the reply ------------------------------------------------------------------------------------------------
+    async def _answer(self, mid: str, reply: dict, voice: bool, before: list[bytes]) -> None:
+        """chat.reply, avatar.timeline and the voice blob; remembered (without audio) for a resend."""
         said = reply.get("text") or ""
         sent = [envelope("chat.reply", {"text": said, "done": True, "ok": bool(reply.get("ok")),
                                         "verdict": reply.get("verdict", "")}, mid)]
@@ -235,8 +316,8 @@ class Conversation:
         sent.append(line)
         for data in sent:
             await self.send(data)
-        self.replays.record(self.device, mid, [sent[0], envelope("avatar.timeline", {**timeline, "audio": None},
-                                                                  mid)])
+        self.replays.record(self.device, mid, [*before, sent[0],
+                                               envelope("avatar.timeline", {**timeline, "audio": None}, mid)])
         if audio:
             for chunk in blob_chunks(blob, audio):
                 await self.send(chunk)

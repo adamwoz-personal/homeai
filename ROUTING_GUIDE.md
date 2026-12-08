@@ -2296,3 +2296,16 @@ session. Verified at the 12-04 boot: one failure, ready 16 s later.
   (/run/user/1000/gcr/ssh). Ask him to `ssh-add` into that socket.
 - The gateway's unit has ProtectHome=read-only, so key loading must never write when nothing needs writing (it
   chmod'ed the key folder on every start and crash-looped).
+
+2026-12-08: **Broke standing rule 6** (probes must not let the agent's tool calls run). probe_phone_talk.py and
+probe_talk_transcript.py sent a Piper "status update" through the real text socket, assuming the fixed-reply path.
+Jarvis misheard it ("Just update.", "Data Subtit") 13 times, so 13 turns reached the real voice agent, whose own
+tools are not restricted on the app path.
+- Evidence after the fact: every reply was a clarifying question; nothing landed in long-term memory. But no log
+  records the agent's tool calls (ZeroClaw writes nothing to the journal, and runtime-trace.jsonl has no tool
+  events), so "nothing happened" is unverified.
+- Lesson: a fixed phrase is not a safe input once speech recognition sits in front of it. Probes that go through
+  speech recognition must use a mode that cannot reach the agent (`probe`: transcribe, then read back what was
+  heard).
+- Also learned: Jarvis's transcriber mishears Piper saying "status update" even raw (no codec involved), so the
+  app's audio path wasn't the cause.

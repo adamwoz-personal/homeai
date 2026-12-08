@@ -105,3 +105,60 @@ def test_speech_is_made_only_when_asked(va):
     assert box["reply"].speech == "CLIP"
     va.tts.clip.assert_called_once_with("It's sixty degrees and sunny.")
     assert now(va, "What's the weather?").speech is None and va.tts.clip.call_count == 1
+
+
+# -- hold-to-talk (ANDROID_APP_V1_PLAN §11) ------------------------------------------------------------------------
+def audio_now(a, pcm=b"\x01\x00" * 16000, who="Adam", speech=False):
+    box, done = {}, threading.Event()
+    a._handle_audio_now(pcm, who, "app", box, done, speech)
+    assert done.is_set()
+    return box["reply"]
+
+
+def test_a_recording_is_transcribed_by_the_room_transcriber_and_answered_like_text(va):
+    import numpy as np
+    from homeai.stt import Transcript
+    va.stt.transcribe_audio.return_value = Transcript(text="What's the weather?", ok=True)
+    r = audio_now(va)
+    audio, rate = va.stt.transcribe_audio.call_args.args
+    assert audio.dtype == np.int16 and len(audio) == 16000 and rate == va.cfg.audio.sample_rate
+    assert r.heard == "What's the weather?" and r.text == "It's sixty degrees and sunny." and r.ok
+    va.tts.say_chunked.assert_not_called()
+
+
+def test_a_recording_with_nothing_in_it_is_not_answered(va):
+    from homeai.stt import Transcript
+    for t in (Transcript(text="", ok=False, error="empty"), Transcript(text="Thanks for watching.", ok=True)):
+        va.stt.transcribe_audio.return_value = t
+        r = audio_now(va)
+        assert r.verdict == "not_heard" and not r.ok and r.text == ""
+    va.agent.ask.assert_not_called()
+    va.stt.transcribe_audio.side_effect = RuntimeError("gpu gone")
+    assert audio_now(va).verdict == "not_heard"
+
+
+def test_handle_audio_goes_through_the_worker_and_refuses_odd_bytes(va):
+    from homeai.stt import Transcript
+    va.stt.transcribe_audio.return_value = Transcript(text="What's the weather?", ok=True)
+    assert va.handle_audio(b"\x01", "Adam").verdict == "not_heard"           # not int16
+    assert va.handle_audio(b"", "Adam").verdict == "not_heard"
+    worker = threading.Thread(target=va._worker_loop, daemon=True)
+    worker.start()
+    try:
+        r = va.handle_audio(b"\x01\x00" * 1600, "Adam", timeout_s=10, speech=False)
+    finally:
+        va._stop.set()
+        worker.join(5)
+    assert r.heard == "What's the weather?" and r.ok
+
+
+def test_a_probe_recording_is_read_back_and_never_reaches_the_agent(va):
+    from homeai.stt import Transcript
+    va.stt.transcribe_audio.return_value = Transcript(text="Turn off the lights.", ok=True)
+    va.tts.clip.return_value = "CLIP"
+    box, done = {}, threading.Event()
+    va._handle_audio_now(b"\x01\x00" * 1600, "Adam", "app", box, done, True, True)
+    r = box["reply"]
+    assert done.is_set() and r.verdict == "probe" and r.heard == "Turn off the lights."
+    assert r.text == "I heard: Turn off the lights." and r.speech == "CLIP"
+    va.agent.ask.assert_not_called()

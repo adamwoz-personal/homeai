@@ -49,6 +49,22 @@ def encode_opus(pcm: bytes, rate: int) -> bytes | None:
     return out.stdout or None
 
 
+MAX_RECORDING_S = 30
+
+
+def decode_audio(data: bytes) -> bytes | None:
+    """A phone recording (AAC) -> int16 mono PCM at the room's 16 kHz, at most MAX_RECORDING_S, by ffmpeg. None if
+    it isn't audio. Nothing is written to disk."""
+    try:
+        out = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "-", "-t", str(MAX_RECORDING_S),
+                              "-f", "s16le", "-ac", "1", "-ar", "16000", "-"], input=data, capture_output=True,
+                             timeout=30, check=True)
+    except (OSError, subprocess.SubprocessError):
+        log.info("a phone recording could not be decoded")
+        return None
+    return out.stdout or None
+
+
 @dataclass
 class PhoneSession:
     noise: Responder
@@ -59,11 +75,12 @@ class PhoneSession:
 
 class Gateway:
     def __init__(self, relay_url: str, relay_key: str, noise_private: bytes, accounts, ask,
-                 encode_audio=encode_opus) -> None:
+                 encode_audio=encode_opus, ask_audio=None, decode_audio=decode_audio) -> None:
         self.relay_url = relay_url.rstrip("/") + "/home"
         self.relay_key = relay_key
         self.noise_private = noise_private
         self.accounts, self.ask, self.encode_audio = accounts, ask, encode_audio
+        self.ask_audio, self.decode_audio = ask_audio, decode_audio
         self.replays = Replays()
         self.sessions: dict[bytes, PhoneSession] = {}
         self.ws = None
@@ -130,7 +147,8 @@ class Gateway:
                 if not s.noise.ready:
                     await self.raw(frame(DATA, session, s.noise.answer(payload)))
                     s.conv = Conversation(self.accounts, self.ask, self.encode_audio, self.replays,
-                                          lambda data, _s=session: self.send(_s, data))
+                                          lambda data, _s=session: self.send(_s, data),
+                                          ask_audio=self.ask_audio, decode_audio=self.decode_audio)
                     s.worker = asyncio.ensure_future(self.work(session, s))
                     return
                 plain = s.noise.decrypt(payload)
@@ -194,11 +212,11 @@ def main(argv: list[str] | None = None) -> int:
 
     from ..config import Config
     from .accounts import Accounts
-    from .text_socket import ask
+    from .text_socket import ask, ask_audio
 
     dsn = Config().memory.dsn
     gw = Gateway(keys.relay_url(), keys.relay_key(), keys.noise_private(), Accounts(lambda: psycopg.connect(dsn)),
-                 ask)
+                 ask, ask_audio=ask_audio)
     asyncio.run(gw.run())
     return 0
 

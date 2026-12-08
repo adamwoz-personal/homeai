@@ -342,6 +342,9 @@ Nothing at home listens on the network: `homeai-remote` dials out. Jarvis's side
 | Put the relay on the EC2 (ACM cert on the ALB, DNS alias, nginx, unit) | `tools/remote/deploy_relay.sh` (`--dry-run` shows it; needs `~/adam.id_ed25519` loaded in the desktop agent: `SSH_AUTH_SOCK=/run/user/1000/gcr/ssh ssh-add ~/adam.id_ed25519`) |
 | Is the live path up? (no login; handshake + pings) | `.venv/bin/python tools/remote/probe_live_relay.py` |
 | Face frame rate on the phone (debug app, phone on USB, unlocked) | `.venv/bin/python tools/remote/probe_phone_avatar.py` |
+| Hold-to-talk end to end on the phone (probe mode: never the agent) | `.venv/bin/python tools/remote/probe_phone_talk.py` |
+| What Jarvis hears in a recording, raw vs the app's AAC (probe mode) | `.venv/bin/python tools/remote/probe_talk_transcript.py --text "..."` |
+| Voice vs mouth on the phone | `.venv/bin/python tools/remote/probe_phone_sync.py` |
 | Gateway log | `journalctl -u homeai-remote -f` |
 | Relay log (counts only) | `ssh ec2-user@3.14.8.82 journalctl -u homeai-relay -n 50` |
 | Lost phone | `bin/homeai-user devices adam`, then `bin/homeai-user revoke <device>` |
@@ -362,6 +365,7 @@ Only admins can chat in v1 (the agent's tools are not yet limited per role); oth
 | Gateway log "relay link down: gaierror" right after a DNS change | this box cached "no such name": `resolvectl flush-caches` |
 | Replies but no voice | ffmpeg missing or failed (gateway log "opus encoding failed"); the face still moves without sound |
 | "Your login can't chat with me yet" | not an admin (v1 rule) |
+| "(I didn't catch that)" after holding the mic | nothing but noise was heard (`app audio (...): nothing heard` in Jarvis's log); recordings are never saved |
 
 ## Status update
 

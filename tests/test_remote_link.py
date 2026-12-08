@@ -61,6 +61,16 @@ class FakeAccounts:
 class Jarvis:
     def __init__(self):
         self.asked = []
+        self.heard = []                                                       # (pcm, name, speech) of recordings
+        self.probes = []
+        self.hears = "What's the weather?"
+
+    def hear(self, pcm, name, speech=False, probe=False):
+        self.heard.append((pcm, name, speech))
+        self.probes.append(probe)
+        if not self.hears:
+            return {"text": "", "verdict": "not_heard", "ok": False, "speech": None, "heard": ""}
+        return {**self(self.hears, name, speech), "heard": self.hears}
 
     def __call__(self, text, name, speech=False):
         self.asked.append((text, name, speech))
@@ -90,7 +100,8 @@ class Rig:
                                   max_size=R.MAX_FRAME + 17, close_timeout=R.CLOSE_S)
         port = self.server.sockets[0].getsockname()[1]
         self.url = f"ws://127.0.0.1:{port}"
-        self.gw = Gateway(self.url, RELAY_KEY, HOME_PRIV, self.accounts, self.jarvis, encode_audio=self.audio)
+        self.gw = Gateway(self.url, RELAY_KEY, HOME_PRIV, self.accounts, self.jarvis, encode_audio=self.audio,
+                          ask_audio=self.jarvis.hear)
         orig_raw = self.gw.raw
 
         async def raw(data):
@@ -506,3 +517,148 @@ def test_keys_load_from_a_read_only_folder(tmp_path):
     finally:
         keys.os.chmod = real_chmod
         d.chmod(0o700)
+
+
+# --- hold-to-talk (ANDROID_APP_V1_PLAN §11) ----------------------------------------------------------------------
+def aac(seconds: float, bitrate: str = "32k") -> bytes:
+    """A real AAC-LC ADTS recording like the app's (16 kHz mono), made by ffmpeg."""
+    import subprocess
+    return subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                           f"anoisesrc=duration={seconds}:amplitude=0.3", "-ar", "16000", "-ac", "1", "-c:a", "aac",
+                           "-b:a", bitrate, "-f", "adts", "-"], capture_output=True, check=True).stdout
+
+
+async def talk(p, data: bytes, blob: bytes | None = None, mid: str | None = None, **meta) -> str:
+    blob = blob or os.urandom(16)
+    for c in protocol.blob_chunks(blob, data):
+        await p.send_raw(c)
+    m = {"blob": blob.hex(), "mime": "audio/aac", "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    return await p.send("chat.audio", {"audio": {**m, **meta}, "voice": True}, mid=mid)
+
+
+def test_a_recording_is_heard_and_answered_with_voice():
+    rec = aac(14.0)                                                           # 32 kbit/s: ~56 KB
+    assert len(rec) > protocol.BLOB_CHUNK                                     # more than one chunk on the way in
+
+    async def go():
+        async with Rig() as rig:
+            async with rig.phone() as p:
+                await logged_in(rig, p)
+                mid = await talk(p, rec)
+                got = await p.until("blob.end")
+                types = [m["type"] for m in got if isinstance(m, dict)]
+                assert types[:4] == ["avatar.state", "chat.heard", "chat.reply", "avatar.timeline"]
+                assert got[1]["body"]["text"] == "What's the weather?" and got[1]["re"] == mid
+                assert got[2]["body"]["text"] == "You said What's the weather?"
+                assert got[3]["body"]["audio"] is not None
+        (pcm, name, speech), = rig.jarvis.heard
+        assert name == "Adam" and speech is True
+        assert abs(len(pcm) / 2 / 16000 - 14.0) < 0.1                        # decoded to 16 kHz int16
+        assert rig.gw.sessions == {} or all(not s.conv.inbound for s in rig.gw.sessions.values())
+    run(go())
+
+
+def test_recordings_are_refused_before_login_and_for_a_child():
+    async def go():
+        async with Rig() as rig:
+            async with rig.phone() as p:
+                await p.send_raw(protocol.blob_chunks(os.urandom(16), b"x" * 100)[0])
+                assert (await p.recv())["body"]["code"] == "unauthenticated"
+                await logged_in(rig, p, "ani")
+                await p.send_raw(protocol.blob_chunks(os.urandom(16), b"x" * 100)[0])
+                assert (await p.recv())["body"]["code"] == "forbidden"
+                await p.send("chat.audio", {"audio": {"blob": "00" * 16}})
+                assert (await p.recv())["body"]["code"] == "forbidden"
+        assert rig.jarvis.heard == [] and rig.jarvis.asked == []
+    run(go())
+
+
+def test_a_damaged_or_oversized_recording_never_reaches_jarvis():
+    rec = aac(1.0)
+
+    async def go():
+        async with Rig() as rig:
+            async with rig.phone() as p:
+                await logged_in(rig, p)
+                await talk(p, rec, sha256="0" * 64)                            # not what was sent
+                assert (await p.recv())["body"]["code"] == "invalid"
+                await talk(p, rec, size=len(rec) + 1)
+                assert (await p.recv())["body"]["code"] == "invalid"
+                await talk(p, rec, mime="audio/wav")
+                assert (await p.recv())["body"]["code"] == "invalid"
+                await p.send("chat.audio", {"audio": {"blob": os.urandom(16).hex(), "mime": "audio/aac"}})
+                assert (await p.recv())["body"]["code"] == "invalid"          # chunks never sent
+                blob = os.urandom(16)
+                c = protocol.blob_chunks(blob, rec)[0]
+                await p.send_raw(c[:17] + (5).to_bytes(8, "big") + c[25:])   # a gap
+                assert (await p.recv())["body"]["code"] == "invalid"
+                big = os.urandom(protocol.MAX_AUDIO + protocol.BLOB_CHUNK)
+                for c in protocol.blob_chunks(os.urandom(16), big):
+                    await p.send_raw(c)
+                assert (await p.recv())["body"]["code"] == "too_large"
+                while True:                                                    # later chunks of a dropped blob
+                    try:
+                        m = await p.recv(timeout=0.3)
+                    except asyncio.TimeoutError:
+                        break
+                    assert m["body"]["code"] in ("invalid", "too_large")
+        assert rig.jarvis.heard == []
+    run(go())
+
+
+def test_a_resent_recording_is_answered_once():
+    rec = aac(1.0)
+
+    async def go():
+        async with Rig() as rig:
+            async with rig.phone() as p:
+                await logged_in(rig, p)
+                blob = os.urandom(16)
+                mid = await talk(p, rec, blob)
+                await p.until("blob.end")
+                await talk(p, rec, blob, mid=mid)                              # the app lost the link and resent
+                got = await p.until("avatar.timeline")
+                assert [m["type"] for m in got] == ["chat.heard", "chat.reply", "avatar.timeline"]
+                assert got[-1]["body"]["audio"] is None
+        assert len(rig.jarvis.heard) == 1
+    run(go())
+
+
+def test_nothing_heard_is_said_and_not_answered():
+    async def go():
+        async with Rig() as rig:
+            rig.jarvis.hears = ""
+            async with rig.phone() as p:
+                await logged_in(rig, p)
+                await talk(p, aac(1.0))
+                got = await p.until("error")
+                assert got[-1]["body"]["code"] == "not_heard"
+                await talk(p, b"\x00garbage" * 50)                           # not audio at all: never reaches Jarvis
+                got = await p.until("error")
+                assert got[-1]["body"]["code"] == "not_heard"
+        assert len(rig.jarvis.heard) == 1 and rig.jarvis.asked == []
+    run(go())
+
+
+def test_a_recording_is_decoded_to_at_most_30_seconds():
+    from homeai.remote.gateway import MAX_RECORDING_S, decode_audio
+    pcm = decode_audio(aac(35.0, bitrate="16k"))
+    assert len(pcm) / 2 / 16000 == pytest.approx(MAX_RECORDING_S, abs=0.1)
+    assert decode_audio(b"not audio") is None
+
+
+def test_a_probe_recording_is_marked_all_the_way_to_jarvis():
+    async def go():
+        async with Rig() as rig:
+            async with rig.phone() as p:
+                await logged_in(rig, p)
+                await talk(p, aac(1.0))
+                await p.until("blob.end")
+                blob, rec = os.urandom(16), aac(1.0)
+                for c in protocol.blob_chunks(blob, rec):
+                    await p.send_raw(c)
+                await p.send("chat.audio", {"audio": {"blob": blob.hex(), "mime": "audio/aac", "size": len(rec),
+                                                      "sha256": hashlib.sha256(rec).hexdigest()}, "probe": True})
+                await p.until("avatar.timeline")
+        assert rig.jarvis.probes == [False, True]
+    run(go())

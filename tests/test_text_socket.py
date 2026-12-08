@@ -81,11 +81,72 @@ def test_another_uid_is_refused(tmp_path):
     (b'{"text": "hi", "user": ""}\n', "invalid"),
     (json.dumps({"text": "x" * (T.MAX_TEXT + 1)}).encode() + b"\n", "too_large"),
     (b'{"text": "' + b"x" * (T.MAX_REQUEST + 10) + b'"}\n', "too_large"),
+    (json.dumps({"text": "hi", "pad": "x" * (T.MAX_REQUEST + 10)}).encode() + b"\n", "too_large"),   # only audio is long
 ])
 def test_bad_requests_never_reach_jarvis(served, data, code):
     ts, calls = served
     assert raw(ts.path, data)["verdict"] == code
     assert calls == []
+
+
+@pytest.fixture
+def heard(tmp_path):
+    calls = []
+
+    def handle_audio(pcm, user, channel, speech=False, probe=False):
+        calls.append((pcm, user, channel, speech, probe))
+        return SimpleNamespace(text="Sunny.", verdict="allow", ok=True, speech=None, heard="What's the weather?")
+    ts = T.TextSocket(MagicMock(), tmp_path / "rt" / "text.sock", handle_audio=handle_audio)
+    assert ts.start()
+    yield ts, calls
+    ts.stop()
+
+
+def test_a_recording_reaches_jarvis_and_says_what_was_heard(heard):
+    ts, calls = heard
+    pcm = b"\x01\x00" * T.AUDIO_RATE                                # 1 s
+    r = T.ask_audio(pcm, "adam", speech=True, path=ts.path, timeout_s=5)
+    assert r["heard"] == "What's the weather?" and r["text"] == "Sunny."
+    assert calls == [(pcm, "adam", "app", True, False)]
+    T.ask_audio(pcm, "adam", probe=True, path=ts.path, timeout_s=5)
+    assert calls[-1][-1] is True
+    ts.handle.assert_not_called()
+    big = b"\x00\x00" * (T.MAX_AUDIO_BYTES // 2)                     # exactly 30 s still fits one request
+    assert T.ask_audio(big, "adam", path=ts.path, timeout_s=5)["ok"]
+
+
+def b64(data: bytes) -> str:
+    import base64
+    return base64.b64encode(data).decode()
+
+
+@pytest.mark.parametrize("req,code", [
+    ({"audio": b64(b"\x01\x00"), "sample_rate": 44100}, "invalid"),          # only the room's rate
+    ({"audio": b64(b"\x01\x00\x02")}, "invalid"),                            # no rate given
+    ({"audio": b64(b"\x01\x00\x02"), "sample_rate": 16000}, "invalid"),      # not int16
+    ({"audio": "not base64!", "sample_rate": 16000}, "invalid"),
+    ({"audio": b64(b"\x00" * (T.MAX_AUDIO_BYTES + 2)), "sample_rate": 16000}, "too_large"),
+    ({"audio": b64(b"\x01\x00"), "sample_rate": 16000, "channel": "voice"}, "invalid"),
+])
+def test_bad_recordings_never_reach_jarvis(heard, req, code):
+    ts, calls = heard
+    assert raw(ts.path, json.dumps(req).encode() + b"\n")["verdict"] == code
+    assert calls == []
+
+
+def test_an_over_long_line_is_refused_and_audio_needs_a_handler(heard, tmp_path):
+    ts, calls = heard
+    line = b'{"audio": "' + b"A" * (T.MAX_AUDIO_REQUEST + 10) + b'", "sample_rate": 16000}\n'
+    assert raw(ts.path, line)["verdict"] == "too_large" and calls == []
+    handle = MagicMock()
+    plain = T.TextSocket(handle, tmp_path / "plain.sock")              # a socket without handle_audio
+    assert plain.start()
+    try:
+        assert raw(plain.path, json.dumps({"audio": b64(b"\x01\x00"), "sample_rate": 16000}).encode()
+                   + b"\n")["verdict"] == "unsupported"
+    finally:
+        plain.stop()
+    handle.assert_not_called()
 
 
 def test_a_failing_turn_still_answers(tmp_path):
