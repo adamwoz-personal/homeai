@@ -37,11 +37,13 @@ import json
 import logging
 import os
 import sys
+import time
 from typing import Any, Callable
 
 from .ha_client import HAError, is_configured
 from .home import HomeError, build_home, run_intent
 from .research import research_prompt
+from .tool_audit import record as audit
 from .weather import DAYS, WeatherError, get_forecast, get_weather
 from .wake_verify import _name_words
 
@@ -305,6 +307,21 @@ def _text_content(text: str, is_error: bool = False) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": text}], "isError": is_error}
 
 
+def _call_tool(name: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    handler = HANDLERS.get(name)
+    if handler is None:
+        return _text_content(f"unknown tool: {name}", is_error=True)
+    try:
+        return _text_content(handler(arguments))
+    except (WeatherError, HomeError, HAError) as exc:
+        # Expected, actionable failure: report it as tool output so the
+        # model can tell the user plainly rather than inventing a forecast.
+        return _text_content(str(exc), is_error=True)
+    except Exception as exc:  # noqa: BLE001 - a tool must not kill the server
+        log.exception("tool %s failed", name)
+        return _text_content(f"tool {name} failed: {exc}", is_error=True)
+
+
 def handle_message(message: dict[str, Any]) -> dict[str, Any] | None:
     """Process one JSON-RPC message. Returns None for notifications.
 
@@ -338,24 +355,12 @@ def handle_message(message: dict[str, Any]) -> dict[str, Any] | None:
         name = params.get("name")
         arguments = params.get("arguments") or {}
 
-        handler = HANDLERS.get(name)
-        if handler is None:
-            return _result(
-                request_id, _text_content(f"unknown tool: {name}", is_error=True)
-            )
-
-        try:
-            return _result(request_id, _text_content(handler(arguments)))
-        except (WeatherError, HomeError, HAError) as exc:
-            # Expected, actionable failure: report it as tool output so the
-            # model can tell the user plainly rather than inventing a forecast.
-            return _result(request_id, _text_content(str(exc), is_error=True))
-        except Exception as exc:  # noqa: BLE001 - a tool must not kill the server
-            log.exception("tool %s failed", name)
-            return _result(
-                request_id,
-                _text_content(f"tool {name} failed: {exc}", is_error=True),
-            )
+        started = time.perf_counter()
+        content = _call_tool(name, arguments)
+        # Every call is audited (homeai/tool_audit.py): what the model asked and what it was told.
+        audit(name, arguments, not content["isError"], (time.perf_counter() - started) * 1000,
+              content["content"][0]["text"])
+        return _result(request_id, content)
 
     if is_notification:
         # e.g. notifications/initialized -- acknowledge by staying silent.

@@ -32,6 +32,8 @@ def _isolated_home(tmp_path, monkeypatch):
     monkeypatch.delenv("HOMEAI_LISTEN_PROBE_UNTIL", raising=False)
     monkeypatch.setenv("HOMEAI_HA_ENV", str(tmp_path / "no-ha.env"))
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
+    # Tool-call audit (homeai/tool_audit.py): never the real ~/.local/state file.
+    monkeypatch.setenv("HOMEAI_TOOL_AUDIT", str(tmp_path / "tool-calls.jsonl"))
     monkeypatch.delenv("HA_TOKEN", raising=False)
     monkeypatch.delenv("HA_URL", raising=False)
     # Long-term memory: off, and pointed nowhere, unless a test opts in with

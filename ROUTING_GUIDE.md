@@ -4,7 +4,7 @@
 with Claude (paid). Updated as evidence accumulates. Every rule here comes from an
 observed outcome on this box, not from theory.
 
-Last updated: 2026-12-04
+Last updated: 2026-12-08
 
 ---
 
@@ -2309,3 +2309,16 @@ tools are not restricted on the app path.
   heard).
 - Also learned: Jarvis's transcriber mishears Piper saying "status update" even raw (no codec involved), so the
   app's audio path wasn't the cause.
+
+2026-12-08: **"Sautee Nacoochee" from the phone: three separate faults, found one at a time.**
+- Whisper misheard the name. Fixed by `HOMEAI_WHISPER_PROMPT` (5043b0d; measured with `tools/bench_whisper_prompt.py`).
+- The geocoder doesn't know the name, and the agent failed outright on the tool's "unknown location" ("Something
+  went wrong" after 3 attempts). Fixed by retrying shorter names (dc81202).
+- A later reply gave numbers (high 64, low 45) that the tool doesn't return (high 58, low 36), and nothing
+  recorded what the tool had said. Now every call to our MCP tools is audited (`homeai/tool_audit.py`,
+  `tools/inspect_tool_calls.py`).
+- **Lesson:** before blaming load (I first blamed the mutant run's VRAM for the agent failures), look at the
+  failing question's tool call with `probe_agent_prompt.py --real-reply`, which now prints the suppressed calls.
+  The model calling something that errors is a more common cause than contention.
+- **Still open:** the model fails outright instead of saying it couldn't find something, when a tool returns
+  an error.
