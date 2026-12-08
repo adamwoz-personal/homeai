@@ -325,6 +325,40 @@ journalctl -u homeai | grep -E "wake word detected|unverified|heard:"
 - Unverified: how reliably the Echo motion sensors see people (plan step 0a: walk each room). On 2026-12-06 all
   5 had last changed at the same moment on 12-04.
 
+## Phone app (plans/ANDROID_APP_V1_PLAN.md)
+
+```
+phone app ──wss──> nginx + homeai-relay on the EC2 (jarvis.wosotowsky.org) <──wss, outbound── homeai-remote ──> Jarvis
+           └────────── Noise NK end to end: the EC2 sees only sealed frames ──────────┘
+```
+Nothing at home listens on the network: `homeai-remote` dials out. Jarvis's side is a unix socket
+(`$XDG_RUNTIME_DIR/homeai/text.sock`, same uid only), answered by `handle_text` with the house read-only.
+
+| Task | Command |
+|---|---|
+| Give someone a login (needs a recognised voice) | `bin/homeai-user set-password adam` |
+| Pair a phone (QR in the terminal; holds no secret) | `bin/homeai-user pair adam` |
+| Install the gateway (once, sudo) | `sudo tools/remote/install_gateway.sh` |
+| Put the relay on the EC2 (DNS, cert, nginx, unit) | `tools/remote/deploy_relay.sh` (`--dry-run` shows it) |
+| Gateway log | `journalctl -u homeai-remote -f` |
+| Relay log (counts only) | `ssh ec2-user@3.14.8.82 journalctl -u homeai-relay -n 50` |
+| Lost phone | `bin/homeai-user devices adam`, then `bin/homeai-user revoke <device>` |
+| Build/install the app | in `~/src/homeai-android`: `./gradlew :app:assembleDebug && adb install -r app/build/outputs/apk/debug/app-debug.apk` |
+| Refresh Jarvis's face in the app | `.venv/bin/python tools/avatar/export_web.py ~/src/homeai-android/app/src/main/assets/avatar`, rebuild |
+| Prove the app's link code against the real relay/gateway | `.venv/bin/python tools/remote/probe_kotlin_link.py --piper` |
+| Prove the phone face draws like the desktop | `.venv/bin/python tools/avatar/golden_web.py [--current]` |
+
+Keys live in `~/.config/homeai/remote/` (700/600): `noise_static` (losing it means re-pairing phones),
+`relay_key` (the EC2 holds only its sha256: `python -m homeai.remote.gateway relay-key`), `relay_url`.
+Only admins can chat in v1 (the agent's tools are not yet limited per role); others can log in but get `forbidden`.
+
+| Symptom | Cause / fix |
+|---|---|
+| App says "Home is offline" | `homeai-remote` down or can't reach the relay: `systemctl status homeai-remote`; "HTTP 401" in its log = relay key sha256 on the EC2 doesn't match |
+| App can't connect at all | relay or nginx on the EC2: `curl -I https://jarvis.wosotowsky.org/app` should give 400/426, not a timeout |
+| Replies but no voice | ffmpeg missing or failed (gateway log "opus encoding failed"); the face still moves without sound |
+| "Your login can't chat with me yet" | not an admin (v1 rule) |
+
 ## Status update
 
 "Hey Jarvis, status update" (or "what did I miss", "catch me up"). For an

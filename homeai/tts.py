@@ -49,6 +49,22 @@ class SpeechResult:
     chunks_spoken: int = 0
 
 
+@dataclass(frozen=True)
+class SpeechClip:
+    """A reply synthesised without playing it, for the phone (ANDROID_APP_V1_PLAN steps 7-8): int16 mono PCM and the
+    mouth keyframes ``[t_ms, viseme, weight]`` over the whole clip."""
+    pcm: bytes
+    sample_rate: int
+    visemes: list
+
+    @property
+    def duration_ms(self) -> int:
+        return int(round(len(self.pcm) // 2 * 1000 / self.sample_rate)) if self.sample_rate else 0
+
+
+CLIP_MAX_CHARS = 2000      # about 2.5 minutes of speech; longer replies are clipped for the phone's voice
+
+
 class Speaker:
     def __init__(self, cfg: TtsConfig, output_device: str, engine: PiperEngine | None = None,
                  publish: Callable[[str, dict], object] | None = None) -> None:
@@ -377,6 +393,29 @@ class Speaker:
                 return True
             if time.monotonic() > deadline:
                 raise subprocess.TimeoutExpired(cmd="aplay", timeout=self._cfg.timeout_s)
+
+    def clip(self, text: str) -> SpeechClip | None:
+        """Synthesise ``text`` with the loaded voice, without playing it. None when there is no in-process voice
+        or synthesis fails (the phone then animates by text length)."""
+        text = (text or "").strip()[:CLIP_MAX_CHARS]
+        if self._engine is None or not text:
+            return None
+        from .avatar.timeline import visemes_from_alignments
+        pcm, visemes, written, rate = bytearray(), [], 0, 0
+        try:
+            for chunk in self._engine.synthesize(text):
+                if rate and chunk.sample_rate != rate:
+                    raise RuntimeError("voice changed rate mid-clip")
+                rate = chunk.sample_rate
+                if chunk.alignments:
+                    offset = int(round(written * 1000 / rate))
+                    visemes += [[t + offset, v, w] for t, v, w in visemes_from_alignments(chunk.alignments, rate)]
+                pcm += chunk.pcm
+                written += chunk.num_samples
+        except Exception:  # noqa: BLE001 - the phone falls back to a plain talking animation
+            log.exception("clip synthesis failed")
+            return None
+        return SpeechClip(bytes(pcm), rate, visemes) if rate else None
 
     def say_safe(self, text: str, should_stop=None) -> SpeechResult:
         """Speak, logging rather than raising. For use on failure paths where

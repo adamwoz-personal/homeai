@@ -309,5 +309,28 @@ def test_cli_disable_enable(acc):
     assert cli(acc, "enable", "adam") == (0, "adam enabled\n")
 
 
-def test_cli_pair_is_not_built_yet(acc):
-    assert cli(acc, "pair", "adam")[0] == 2
+def test_cli_pair_shows_a_code_only_for_a_login(acc, tmp_path, capsys):
+    import io
+
+    from homeai.remote import keys, user_cli
+
+    out = io.StringIO()
+    assert user_cli.main(["pair", "adam"], accounts=acc, out=out, key_dir=tmp_path) == 1   # no login yet
+    assert "no login" in capsys.readouterr().err
+    acc.set_password("adam", PW)
+    out = io.StringIO()
+    assert user_cli.main(["pair", "Adam"], accounts=acc, out=out, key_dir=tmp_path) == 0
+    code = out.getvalue().split("Text form: ")[1].strip()
+    assert keys.parse_pair_code(code) == {"v": 1, "relay": keys.DEFAULT_RELAY, "user": "adam",
+                                          "key": keys.noise_public(keys.noise_private(tmp_path)).hex()}
+    assert (tmp_path / "noise_static").read_text().strip() not in out.getvalue()
+
+
+def test_person_gives_the_voice_name_and_role(acc, auth_db):
+    import psycopg
+    with psycopg.connect(auth_db, autocommit=True) as conn:
+        conn.execute("UPDATE memory.people SET is_admin = true WHERE username = 'adam'")
+    assert acc.person("adam") == ("Adam", "admin")
+    assert acc.person("ani") == ("Ani", "child")
+    assert acc.person("ryan") == ("Ryan", "member")
+    assert acc.person("nobody") == ("nobody", "member")

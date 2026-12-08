@@ -1,0 +1,10 @@
+// HomeAI phone gateway: let @USER@ start, stop and restart homeai-remote.service without a password, like
+// 50-homeai.rules does for Jarvis. Nothing else. Installed by tools/remote/install_gateway.sh.
+polkit.addRule(function (action, subject) {
+    if (action.id !== "org.freedesktop.systemd1.manage-units") return polkit.Result.NOT_HANDLED;
+    if (subject.user !== "@USER@") return polkit.Result.NOT_HANDLED;
+    if (action.lookup("unit") !== "homeai-remote.service") return polkit.Result.NOT_HANDLED;
+    var verb = action.lookup("verb");
+    if (verb === "start" || verb === "stop" || verb === "restart") return polkit.Result.YES;
+    return polkit.Result.NOT_HANDLED;
+});

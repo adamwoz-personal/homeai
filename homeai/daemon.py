@@ -126,6 +126,7 @@ class TextReply:
     text: str
     verdict: str
     ok: bool = True
+    speech: object = None          # tts.SpeechClip when asked for (the phone's voice and mouth), else None
 
 
 class VoiceAssistant(VoiceIdTurns):
@@ -520,7 +521,7 @@ class VoiceAssistant(VoiceIdTurns):
         self._handle_turn(turn, transcript.text, source, audio, ident, emb, total, stage)
 
     def handle_text(self, text: str, speaker: str | None, channel: str = "app",
-                    timeout_s: float = 180.0) -> TextReply:
+                    timeout_s: float = 180.0, speech: bool = False) -> TextReply:
         """Answer typed text the way a spoken turn would be answered, without speaking
         (REMOTE_APP_PLAN Phase 1: the gateway calls this). Safe from any thread: it goes through the worker
         queue, so it never interleaves with a voice turn. ``speaker`` is the logged-in person (the login is the
@@ -532,14 +533,15 @@ class VoiceAssistant(VoiceIdTurns):
         box: dict = {}
         done = threading.Event()
         try:
-            self._queue.put((None, "text", (text.strip(), speaker, channel, box, done)), timeout=5)
+            self._queue.put((None, "text", (text.strip(), speaker, channel, box, done, speech)), timeout=5)
         except queue.Full:
             return TextReply("I'm busy right now; try again in a moment.", "busy", ok=False)
         if not done.wait(timeout_s):
             return TextReply("That took too long; try again.", "timeout", ok=False)
         return box["reply"]
 
-    def _handle_text_now(self, text: str, speaker: str | None, channel: str, box: dict, done) -> None:
+    def _handle_text_now(self, text: str, speaker: str | None, channel: str, box: dict, done,
+                         speech: bool = False) -> None:
         """Worker side of handle_text."""
         turn, total, stage = Turn(source=channel), Stopwatch(), Stopwatch()
         turn.heard = text
@@ -548,7 +550,10 @@ class VoiceAssistant(VoiceIdTurns):
         try:
             log.info("typed (%s, %s): %s", channel, speaker or "unknown", text)
             self._handle_turn(turn, text, channel, None, ident, None, total, stage, house=False)
-            box["reply"] = TextReply(" ".join(t for t in self._capture if t), turn.verdict, ok=turn.ok)
+            said = " ".join(t for t in self._capture if t)
+            # Synthesised here, on the worker, so the voice engine is never used by two turns at once.
+            box["reply"] = TextReply(said, turn.verdict, ok=turn.ok,
+                                     speech=self.tts.clip(said) if speech and said else None)
         except Exception:  # noqa: BLE001 - the caller gets an answer either way
             log.exception("typed turn failed")
             box["reply"] = TextReply(MSG_AGENT_ERROR, "error", ok=False)
@@ -1438,6 +1443,10 @@ class VoiceAssistant(VoiceIdTurns):
             thread = threading.Thread(target=target, name=name, daemon=True)
             thread.start()
             self._threads.append(thread)
+        # The app gateway's way in (ANDROID_APP_V1_PLAN step 1); local, same-uid only. Off if it can't bind.
+        from .remote.text_socket import TextSocket
+        self._text_socket = TextSocket(self.handle_text)
+        self._text_socket.start()
 
         log.info("voice assistant ready")
         return True
@@ -1494,6 +1503,8 @@ class VoiceAssistant(VoiceIdTurns):
         for thread in self._threads:
             thread.join(timeout=3)
         self.mic.stop()
+        if getattr(self, "_text_socket", None) is not None:
+            self._text_socket.stop()
         if self.art is not None:
             self.art.close()
         self.presence.stop()

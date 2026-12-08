@@ -262,6 +262,16 @@ class Accounts:
             self._audit(conn, "resume_ok", username, device_id)
         return username
 
+    def person(self, username: str) -> tuple[str, str]:
+        """(display name, role) for a logged-in person; role is admin, child or member (REMOTE_APP_PLAN §4)."""
+        with self._conn() as conn:
+            row = conn.execute("SELECT display_name, is_admin, is_child FROM memory.people WHERE username = %s",
+                               (username,)).fetchone()
+        if row is None:
+            return username, "member"
+        name, admin, child = row
+        return name or username, "admin" if admin else "child" if child else "member"
+
     def logout(self, device_id: str) -> bool:
         return self.revoke(device_id, event="logout")
 

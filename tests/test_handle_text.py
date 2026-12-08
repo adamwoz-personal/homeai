@@ -96,3 +96,12 @@ def test_a_question_back_does_not_open_the_microphone(va):
     va.agent.ask.return_value.text = "Do you want the forecast for tomorrow too?"
     assert now(va, "What's the weather?").text.endswith("too?")
     assert not va._followup_armed.is_set()
+
+
+def test_speech_is_made_only_when_asked(va):
+    va.tts.clip.return_value = "CLIP"
+    box, done = {}, threading.Event()
+    va._handle_text_now("What's the weather?", "Adam", "app", box, done, True)
+    assert box["reply"].speech == "CLIP"
+    va.tts.clip.assert_called_once_with("It's sixty degrees and sunny.")
+    assert now(va, "What's the weather?").speech is None and va.tts.clip.call_count == 1

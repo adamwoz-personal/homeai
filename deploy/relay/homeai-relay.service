@@ -1,0 +1,28 @@
+# The HomeAI relay on the EC2 web host (plans/ANDROID_APP_V1_PLAN.md step 3). Installed by
+# tools/remote/deploy_relay.sh. Listens on loopback only; nginx terminates TLS for jarvis.wosotowsky.org.
+[Unit]
+Description=HomeAI relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=homeai-relay
+Group=homeai-relay
+ExecStart=/opt/homeai-relay/venv/bin/python /opt/homeai-relay/relay.py --listen 127.0.0.1:8765 --key-sha256-file /etc/homeai-relay/home_key.sha256 --trust-proxy
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6
+LockPersonality=true
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

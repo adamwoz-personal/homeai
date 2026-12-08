@@ -2264,3 +2264,18 @@ session. Verified at the 12-04 boot: one failure, ready 16 s later.
   ~/.local/share. Start side-effecting threads from `start()`, which tests don't call.
 - Renaming a variable that mutant patterns name (`transcript.text` -> `text`) made 13 mutants STALE at once.
   After a rename, grep check_mutants.sh for the old name before running the gate.
+
+2026-12-07: Lessons from the phone app (plans/ANDROID_APP_V1_PLAN.md):
+- check_mutants.sh entries are double-quoted bash strings: a `"` inside a sed pattern must be written `\"`, or the
+  mutant goes STALE. Three did on the first run.
+- websockets (asyncio API): a peer that has stopped reading never sees our close frame, so `close()` waits the
+  full close_timeout (10 s default). The relay uses 2 s, and tests use short timeouts on deliberately stalled peers.
+- The relay must drain a phone's queued frames before a home-initiated close; otherwise the phone loses
+  the last message (e.g. "rate_limited") that explains the close.
+- Headless Chromium here needs `--no-sandbox`: Ubuntu's AppArmor blocks its user-namespace sandbox ("No usable
+  sandbox!", empty --dump-dom output). Only for our own local test pages.
+- Compose BOM 2026.11+ needs compileSdk 37.1, which isn't installed (37.0 is). The app uses BOM 2026.09.00.
+- Cross-renderer pixel tests: ~10^5 overlapping additive dots (the hair) differ between correct GL
+  implementations, because each dot is rounded to 8 bits. On the test face: AMD vs Mesa software 1.1 mean,
+  software vs WebGL port 2.4, face alone 0.4. Judge the hair on blurred images, brightness, and the nearest
+  pose, not on raw pixels. Find where the difference comes from (face vs hair) before loosening any tolerance.

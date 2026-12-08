@@ -1,0 +1,27 @@
+<!doctype html>
+<!-- Jarvis's face in the phone app (plans/ANDROID_APP_V1_PLAN.md step 6). Loaded from the APK's assets by a WebView
+     that can reach nothing else; the app calls window.jarvis.* and gets Host.ready() / Host.problem(text) back. -->
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<style>html,body{margin:0;height:100%;background:#000;overflow:hidden}canvas{width:100%;height:100%;display:block}</style>
+</head><body><canvas id="face"></canvas>
+<script src="avatar.js"></script>
+<script>
+(async () => {
+  const host = window.Host || { ready() {}, problem(t) { console.error(t); } };
+  try {
+    const [meta, bin] = await HomeAIAvatar.loadFace("./");
+    const avatar = new HomeAIAvatar.Avatar(document.getElementById("face"), meta, bin);
+    window.jarvis = {
+      setState: (s) => avatar.setState(s),
+      play: (timeline, delayS) => avatar.play(timeline, delayS || 0),
+      stop: () => avatar.stop(),
+      pause: () => avatar.pause(),
+      resume: () => avatar.start(),
+    };
+    avatar.start();
+    host.ready();
+  } catch (e) {
+    host.problem(String(e && e.message || e));
+  }
+})();
+</script></body></html>

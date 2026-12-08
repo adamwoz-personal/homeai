@@ -36,8 +36,25 @@ def ask_password(prompt: Callable[[str], str] = getpass.getpass) -> str:
     return first
 
 
+def pair(username: str, accounts: Accounts, out, key_dir=None) -> int:
+    """Show the pairing QR (relay URL, home's public key, username; nothing secret) for a person with a login."""
+    import segno
+
+    from . import keys
+
+    username = username.strip().lower()
+    if not any(r["username"] == username and not r["disabled"] for r in accounts.accounts()):
+        raise AuthError(f"{username} has no login; run: homeai-user set-password {username}")
+    d = key_dir or keys.DEFAULT_DIR
+    code = keys.pair_code(username, keys.relay_url(d), keys.noise_public(keys.noise_private(d)))
+    segno.make(code, error="m").terminal(out=out, compact=True)
+    print(f"\nScan this in the HomeAI app, then log in as {username}. The code holds no secret.", file=out)
+    print(f"Text form: {code}", file=out)
+    return 0
+
+
 def main(argv: list[str] | None = None, *, accounts: Accounts | None = None, out=None,
-         prompt: Callable[[str], str] = getpass.getpass) -> int:
+         prompt: Callable[[str], str] = getpass.getpass, key_dir=None) -> int:
     out = out or sys.stdout
     ap = argparse.ArgumentParser(prog="homeai-user", description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -53,9 +70,6 @@ def main(argv: list[str] | None = None, *, accounts: Accounts | None = None, out
     sub.add_parser("revoke").add_argument("device_id")
     sub.add_parser("pair").add_argument("username")
     a = ap.parse_args(argv)
-    if a.cmd == "pair":
-        print("pairing needs the gateway's Noise key (REMOTE_APP_PLAN Phase 2); not built yet", file=out)
-        return 2
     if accounts is None:
         import psycopg
 
@@ -82,6 +96,8 @@ def main(argv: list[str] | None = None, *, accounts: Accounts | None = None, out
             if not accounts.revoke(a.device_id):
                 raise AuthError(f"no live device {a.device_id}")
             print(f"revoked {a.device_id}", file=out)
+        elif a.cmd == "pair":
+            return pair(a.username, accounts, out, key_dir)
         else:
             accounts.set_disabled(a.username, a.cmd == "disable")
             print(f"{a.username} {a.cmd}d", file=out)
