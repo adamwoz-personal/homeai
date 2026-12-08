@@ -368,3 +368,33 @@ class TestTenDays:
     ])
     def test_labels(self, i, iso, label):
         assert weather.label_for(i, iso) == label
+
+
+class TestFallbacks:
+    """2026-12-08: the geocoder knows Sautee but not "Sautee Nacoochee", and the agent failed outright."""
+
+    def test_trailing_words_are_dropped_and_the_region_kept(self):
+        assert weather.fallbacks("Sautee Nacoochee, Georgia") == ["Sautee, Georgia"]
+        assert weather.fallbacks("Sautee-Nacoochee") == ["Sautee"]
+        assert weather.fallbacks("Lilburn") == []
+        assert weather.fallbacks("a b c d e f, X") == ["a b c d e, X", "a b c d, X", "a b c, X"]   # capped
+
+    def test_an_unknown_name_is_retried_shorter_and_the_found_place_named(self, monkeypatch):
+        asked = []
+
+        def fake(url, params, timeout):
+            asked.append(params["name"])
+            if params["name"] == "Sautee, Georgia":
+                return {"results": [{"name": "Sautee", "latitude": 34.68, "longitude": -83.68,
+                                     "admin1": "Georgia", "country": "United States"}]}
+            return {"results": []}
+        monkeypatch.setattr(weather, "_get_json", fake)
+        place = geocode("Sautee Nacoochee, Georgia")
+        assert asked == ["Sautee Nacoochee, Georgia", "Sautee, Georgia"]
+        assert place.name == "Sautee"                                      # never claims the longer name
+
+    def test_a_known_name_is_looked_up_once(self, stub_http):
+        table, calls = stub_http
+        table["geocoding-api"] = GEOCODE_OK
+        geocode("Stone Mountain, Georgia")                                 # has shorter names, none tried
+        assert len(calls) == 1

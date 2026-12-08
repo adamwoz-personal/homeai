@@ -185,22 +185,44 @@ def _get_json(url: str, params: dict[str, object], timeout: float) -> dict:
         raise WeatherError("weather service returned malformed data") from exc
 
 
+MAX_FALLBACKS = 3
+
+
+def fallbacks(place: str) -> list[str]:
+    """Shorter names to try when the geocoder doesn't know ``place``: drop the place's trailing words, keep the
+    region. "Sautee Nacoochee, Georgia" -> "Sautee, Georgia" (2026-12-08: the geocoder has Sautee but not the
+    community's full name, and the agent failed outright). At most MAX_FALLBACKS."""
+    name, sep, region = place.partition(",")
+    words = name.replace("-", " ").split()
+    out = []
+    for n in range(len(words) - 1, 0, -1):
+        short = " ".join(words[:n]) + (f", {region.strip()}" if sep and region.strip() else "")
+        out.append(short)
+    return out[:MAX_FALLBACKS]
+
+
 def geocode(place: str, timeout: float = 10.0) -> Place:
     """Resolve a place name to coordinates.
 
     Raises WeatherError with a *distinguishable* message when the place is
     simply unknown, so the caller can say "I don't know where that is"
-    instead of blaming the network.
+    instead of blaming the network. A name the geocoder doesn't know is
+    retried shorter (``fallbacks``); the returned Place names what was found,
+    so the answer never claims the longer name.
     """
     if not place or not place.strip():
         raise WeatherError("no location given")
 
-    data = _get_json(
-        _GEOCODE_URL,
-        {"name": place.strip(), "count": 1, "language": "en", "format": "json"},
-        timeout,
-    )
-    results = data.get("results") or []
+    results: list = []
+    for name in [place.strip(), *fallbacks(place.strip())]:
+        data = _get_json(
+            _GEOCODE_URL,
+            {"name": name, "count": 1, "language": "en", "format": "json"},
+            timeout,
+        )
+        results = data.get("results") or []
+        if results:
+            break
     if not results:
         raise WeatherError(f"unknown location: {place}")
 

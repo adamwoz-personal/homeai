@@ -102,6 +102,7 @@ class _Recorder(http.server.BaseHTTPRequestHandler):
     real_reply = False
     captured: list[dict] = []
     suppressed = 0
+    raw_replies: list[dict] = []        # the model's replies before stripping (--real-reply): what it tried to call
 
     def log_message(self, *args):  # silence default stderr logging
         pass
@@ -128,6 +129,7 @@ class _Recorder(http.server.BaseHTTPRequestHandler):
                     response = json.loads(resp.read())
             except (OSError, ValueError) as exc:
                 response = _completion(f"[probe: model error {exc}]", request.get("model", ""))
+            _Recorder.raw_replies.append(json.loads(json.dumps(response)))   # a copy: the strip edits in place
             response, n = strip_tool_calls(response, _tool_names(request))
             _Recorder.suppressed += n
         if stream:
@@ -283,11 +285,21 @@ def main(argv: list[str] | None = None) -> int:
     print(system if args.full else system[:3000])
     if _Recorder.suppressed:
         print(f"tool calls suppressed: {_Recorder.suppressed} (none were executed)")
+        for r in _Recorder.raw_replies:
+            msg = ((r.get("choices") or [{}])[0].get("message") or {})
+            for call in msg.get("tool_calls") or []:
+                fn = call.get("function") or {}
+                print(f"  wanted: {fn.get('name')}({fn.get('arguments')})")
+            if not msg.get("tool_calls") and msg.get("content"):
+                print(f"  text: {msg['content'][:300]!r}")
     print("\n--- reply ---")
     print(proc.stdout.strip()[-1500:])
 
     if args.save:
         Path(args.save).write_text(json.dumps(_Recorder.captured, indent=2), encoding="utf-8")
+        if _Recorder.raw_replies:
+            Path(args.save).with_suffix(".replies.json").write_text(json.dumps(_Recorder.raw_replies, indent=2),
+                                                                    encoding="utf-8")
         print(f"\nsaved to {args.save}")
     return 0
 
