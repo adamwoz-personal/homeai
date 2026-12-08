@@ -29,7 +29,8 @@ PAIR_VERSION = 1
 
 def _private_file(path: Path, make) -> str:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.chmod(path.parent, 0o700)
+    if path.parent.stat().st_mode & 0o077:      # only when needed: the gateway's sandbox sees this folder read-only
+        os.chmod(path.parent, 0o700)
     if not path.exists():
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w") as f:

@@ -512,6 +512,26 @@ class Renderer {
 }
 
 // ---- the page's controller: what the app calls ----------------------------------------------------------------
+/** Draw times and CPU cost of the last ~600 drawn frames (debug builds read it through jarvis.stats()). */
+class FrameStats {
+  constructor(size = 600) { this.size = size; this.t = []; this.cpu = []; }
+  add(t, cpuMs) {
+    this.t.push(t); this.cpu.push(cpuMs);
+    if (this.t.length > this.size) { this.t.shift(); this.cpu.shift(); }
+  }
+  reset() { this.t = []; this.cpu = []; }
+  /** fps over the recorded span, frame gaps (ms) at p50/p95/max, CPU ms per draw at p50/p95. */
+  summary() {
+    const n = this.t.length;
+    if (n < 2) return { frames: n, fps: 0, gap_p50: 0, gap_p95: 0, gap_max: 0, cpu_p50: 0, cpu_p95: 0 };
+    const gaps = [];
+    for (let i = 1; i < n; i++) gaps.push((this.t[i] - this.t[i - 1]) * 1000);
+    const q = (a, f) => { const b = [...a].sort((x, y) => x - y); return b[Math.min(b.length - 1, Math.floor(f * b.length))]; };
+    return { frames: n, fps: (n - 1) / (this.t[n - 1] - this.t[0]), gap_p50: q(gaps, 0.5), gap_p95: q(gaps, 0.95),
+      gap_max: Math.max(...gaps), cpu_p50: q(this.cpu, 0.5), cpu_p95: q(this.cpu, 0.95) };
+  }
+}
+
 class Avatar {
   constructor(canvas, meta, bin, now = () => performance.now() / 1000) {
     this.canvas = canvas;
@@ -522,6 +542,7 @@ class Avatar {
     this.now = now;
     this.running = false;
     this.lastDraw = -1;
+    this.stats = new FrameStats();
   }
   setState(name) { this.scene.setState(name); }
   // timeline: the ``avatar.timeline`` body; delayS: how long until its audio starts (0 = now).
@@ -544,8 +565,10 @@ class Avatar {
       if (t - this.lastDraw >= 1 / this.scene.fps(t) - 0.002) {
         this.lastDraw = t;
         this.resize();
+        const c0 = performance.now();
         const frame = this.scene.frame(t);
         this.renderer.draw(frame, t, this.canvas.width, this.canvas.height);
+        this.stats.add(t, performance.now() - c0);
       }
       requestAnimationFrame(tick);
     };
@@ -570,7 +593,7 @@ const LIMITS = { HOLD_S, JAW_LEAD_S, LIP_LEAD_S, LEVEL_FLOOR, LEVEL_ONLY_JAW, EY
   HAIR_PHASE_WRAP, BLINK_CLOSE_S, BLINK_HOLD_S, BLINK_OPEN_S, DOUBLE_BLINK, GAZE_LIMIT, HEAD_LIMIT,
   BLINK_EVERY_S, MOUTH_PARAMS };
 
-const exported = { LIMITS, spring, holdFilter, mouthTargets, blinkProfile, Utterance, FaceMotion, Scene, HairWave, HairPulse,
+const exported = { LIMITS, FrameStats, spring, holdFilter, mouthTargets, blinkProfile, Utterance, FaceMotion, Scene, HairWave, HairPulse,
   view, es, Renderer, Avatar, loadFace, VISEME_OPEN, FACE_STATES, LOOK, MOTION, OMEGA, VISEME_PARAMS };
 if (typeof module !== "undefined") module.exports = exported;
 else globalThis.HomeAIAvatar = exported;

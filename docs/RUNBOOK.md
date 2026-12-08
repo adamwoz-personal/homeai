@@ -328,7 +328,7 @@ journalctl -u homeai | grep -E "wake word detected|unverified|heard:"
 ## Phone app (plans/ANDROID_APP_V1_PLAN.md)
 
 ```
-phone app ──wss──> nginx + homeai-relay on the EC2 (jarvis.wosotowsky.org) <──wss, outbound── homeai-remote ──> Jarvis
+phone app ──wss──> website ALB (TLS, ACM cert) ──> nginx :80 + homeai-relay on the EC2 <──wss, outbound── homeai-remote ──> Jarvis
            └────────── Noise NK end to end: the EC2 sees only sealed frames ──────────┘
 ```
 Nothing at home listens on the network: `homeai-remote` dials out. Jarvis's side is a unix socket
@@ -339,7 +339,9 @@ Nothing at home listens on the network: `homeai-remote` dials out. Jarvis's side
 | Give someone a login (needs a recognised voice) | `bin/homeai-user set-password adam` |
 | Pair a phone (QR in the terminal; holds no secret) | `bin/homeai-user pair adam` |
 | Install the gateway (once, sudo) | `sudo tools/remote/install_gateway.sh` |
-| Put the relay on the EC2 (DNS, cert, nginx, unit) | `tools/remote/deploy_relay.sh` (`--dry-run` shows it) |
+| Put the relay on the EC2 (ACM cert on the ALB, DNS alias, nginx, unit) | `tools/remote/deploy_relay.sh` (`--dry-run` shows it; needs `~/adam.id_ed25519` loaded in the desktop agent: `SSH_AUTH_SOCK=/run/user/1000/gcr/ssh ssh-add ~/adam.id_ed25519`) |
+| Is the live path up? (no login; handshake + pings) | `.venv/bin/python tools/remote/probe_live_relay.py` |
+| Face frame rate on the phone (debug app, phone on USB, unlocked) | `.venv/bin/python tools/remote/probe_phone_avatar.py` |
 | Gateway log | `journalctl -u homeai-remote -f` |
 | Relay log (counts only) | `ssh ec2-user@3.14.8.82 journalctl -u homeai-relay -n 50` |
 | Lost phone | `bin/homeai-user devices adam`, then `bin/homeai-user revoke <device>` |
@@ -355,7 +357,9 @@ Only admins can chat in v1 (the agent's tools are not yet limited per role); oth
 | Symptom | Cause / fix |
 |---|---|
 | App says "Home is offline" | `homeai-remote` down or can't reach the relay: `systemctl status homeai-remote`; "HTTP 401" in its log = relay key sha256 on the EC2 doesn't match |
-| App can't connect at all | relay or nginx on the EC2: `curl -I https://jarvis.wosotowsky.org/app` should give 400/426, not a timeout |
+| App can't connect at all | relay or nginx on the EC2: `curl -I https://jarvis.wosotowsky.org/app` should give 400/426, not a timeout. 403 = arrived over plain HTTP |
+| wosotowsky.org answers 404 after touching nginx | a conf.d block became port 80's default: the website's `listen 80` lines need `default_server` (backup in `/root/nginx.conf.before-homeai-relay`) |
+| Gateway log "relay link down: gaierror" right after a DNS change | this box cached "no such name": `resolvectl flush-caches` |
 | Replies but no voice | ffmpeg missing or failed (gateway log "opus encoding failed"); the face still moves without sound |
 | "Your login can't chat with me yet" | not an admin (v1 rule) |
 

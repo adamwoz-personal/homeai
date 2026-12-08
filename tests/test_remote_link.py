@@ -489,3 +489,20 @@ def test_a_middling_reply_keeps_its_visemes_and_sheds_only_the_bands():
     run(go())
     tl = json.loads(sent[-1])["body"]
     assert tl["bands"] == {} and len(tl["visemes"]) == 1500
+
+
+def test_keys_load_from_a_read_only_folder(tmp_path):
+    """The gateway's unit has ProtectHome=read-only: existing keys must load without touching the folder."""
+    d = tmp_path / "remote"
+    first = keys.noise_private(d), keys.relay_key(d)
+    d.chmod(0o500)                                   # owner may read, nobody may write or chmod-by-mistake
+    try:
+        real_chmod = keys.os.chmod
+
+        def no_chmod(*a, **k):
+            raise OSError(30, "Read-only file system")
+        keys.os.chmod = no_chmod
+        assert (keys.noise_private(d), keys.relay_key(d)) == first
+    finally:
+        keys.os.chmod = real_chmod
+        d.chmod(0o700)

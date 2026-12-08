@@ -21,4 +21,7 @@ out.scene = input.scene.map(([state, t]) => { scene.setState(state); const f = s
 const s2 = new A.Scene();
 s2.play({ duration_ms: 1000, visemes: [[0, "AA", 1.0], [500, "PP", 1.0], [900, "rest", 0.0]] }, 10.0);
 out.speech = [9.9, 10.2, 10.3, 10.6, 10.7, 11.5].map(t => { const f = s2.frame(t); return [f.openness, f.params.jaw_open, f.params.lips_close]; });
+const fs = new A.FrameStats(4);
+input.stats.forEach(([t, c]) => fs.add(t, c));
+out.stats = fs.summary();
 console.log(JSON.stringify(out));

@@ -34,6 +34,7 @@ def utt(start, visemes, level=None, duration_ms=1000):
 
 
 CASES = {
+    "stats": [[0.0, 99.0], [0.1, 1.0], [0.15, 3.0], [0.2, 9.0], [0.3, 2.0]],
     "spring": [[0.0, 0.0, 1.0, 45.0, 0.016], [0.5, 2.0, 0.0, 6.0, 0.1], [1.0, 0.0, 1.0, 50.0, 0.0],
                [0.2, -1.0, 0.7, 3.0, 0.25]],
     "hold": [[[0.0, "AA", 1.0], [0.1, "EH", 0.8], [0.12, "IH", 1.0], [0.3, "rest", 0.0]],
@@ -140,6 +141,15 @@ def test_phone_speech_opens_and_closes_the_mouth(js):
     assert openness[0] == 0.0 and jaw[2] > 0.3                    # before: shut; "AA" without a level: open
     assert closed[4] > 0.5                                        # "PP": lips together
     assert jaw[-1] < 0.05                                         # after: shut again
+
+
+def test_frame_stats_keep_the_last_frames_and_measure_them(js):
+    # 5 frames into a 4-frame window: the 0.0 s frame drops; gaps 50, 50, 100 ms
+    s = js["stats"]
+    assert s["frames"] == 4
+    close(s["fps"], 3 / 0.2)
+    close([s["gap_p50"], s["gap_p95"], s["gap_max"]], [50.0, 100.0, 100.0])
+    close([s["cpu_p50"], s["cpu_p95"]], [3.0, 9.0])
 
 
 def test_export_holds_the_renderers_buffers():

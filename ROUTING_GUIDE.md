@@ -2279,3 +2279,20 @@ session. Verified at the 12-04 boot: one failure, ready 16 s later.
   implementations, because each dot is rounded to 8 bits. On the test face: AMD vs Mesa software 1.1 mean,
   software vs WebGL port 2.4, face alone 0.4. Judge the hair on blurred images, brightness, and the nearest
   pose, not on raw pixels. Find where the difference comes from (face vs hair) before loosening any tolerance.
+
+2026-12-08: Lessons from putting the phone app live:
+- **I took wosotowsky.org down for ~1 minute** (404). nginx.conf includes conf.d/*.conf *before* the website's own
+  `server_name _` block, which had no `default_server`, so a new conf.d block became port 80's default. Before adding
+  any nginx block to a shared host: read the include order and the default server. A dry run cannot show this.
+  deploy_relay.sh now marks the website default (Adam approved) and rolls back by itself if the site's answer changes.
+- The website EC2's port 80 is reachable only from its ALB, so certbot HTTP-01 can't work there. Route through the
+  ALB instead: an ACM certificate (SNI) plus a DNS alias. No new ports, rules or target groups.
+- A WebView inside Compose's AndroidView without layoutParams is WRAP_CONTENT, so the page's layout height is 0:
+  `html` is 0 px high and the face is invisible, even though frames still "draw" at 300x150. Set MATCH_PARENT, and
+  check the canvas's CSS size, not just fps.
+- The face at 1439x1215 with 200k hair points holds 60 fps on a Pixel 6 Pro (WebView 158). The hair-count worry
+  was unfounded.
+- `ssh-agent` started in Adam's terminal is invisible to my shell, which uses the desktop agent
+  (/run/user/1000/gcr/ssh). Ask him to `ssh-add` into that socket.
+- The gateway's unit has ProtectHome=read-only, so key loading must never write when nothing needs writing (it
+  chmod'ed the key folder on every start and crash-looped).

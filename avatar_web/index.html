@@ -2,7 +2,7 @@
 <!-- Jarvis's face in the phone app (plans/ANDROID_APP_V1_PLAN.md step 6). Loaded from the APK's assets by a WebView
      that can reach nothing else; the app calls window.jarvis.* and gets Host.ready() / Host.problem(text) back. -->
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<style>html,body{margin:0;height:100%;background:#000;overflow:hidden}canvas{width:100%;height:100%;display:block}</style>
+<style>html,body{margin:0;height:100%;background:#000;overflow:hidden}canvas{position:fixed;inset:0;width:100vw;height:100vh;display:block}</style>
 </head><body><canvas id="face"></canvas>
 <script src="avatar.js"></script>
 <script>
@@ -17,6 +17,10 @@
       stop: () => avatar.stop(),
       pause: () => avatar.pause(),
       resume: () => avatar.start(),
+      // measurement (tools/remote/probe_phone_avatar.py): canvas size and frame timings since the last reset
+      stats: (reset) => { const r = { ...avatar.stats.summary(), width: avatar.canvas.width,
+        height: avatar.canvas.height, dpr: window.devicePixelRatio, state: avatar.scene.state };
+        if (reset) avatar.stats.reset(); return r; },
     };
     avatar.start();
     host.ready();
