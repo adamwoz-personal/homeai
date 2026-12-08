@@ -1,8 +1,8 @@
 # Copyright (c) 2026 Adam Wosotowsky
 # SPDX-License-Identifier: BUSL-1.1
-"""Compare the desktop renders of two golden_web.py --save runs (e.g. AMD GPU vs Mesa software), to measure how much
 # Licensed under the Business Source License 1.1; see LICENSE at the
 # repository root. Converts to Apache-2.0 on 2030-09-15.
+"""Compare the desktop renders of two golden_web.py --save runs (e.g. AMD GPU vs Mesa software), to measure how much
 two correct rasterisers differ on this face. Usage: inspect_render_pair.py DIR_A DIR_B [KIND=desktop|web]"""
 import sys
 from pathlib import Path

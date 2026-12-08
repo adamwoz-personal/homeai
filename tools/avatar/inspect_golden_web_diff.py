@@ -1,8 +1,8 @@
 # Copyright (c) 2026 Adam Wosotowsky
 # SPDX-License-Identifier: BUSL-1.1
-"""Why do the desktop and phone renders differ? (tools/avatar/golden_web.py --save DIR, then this on DIR)
 # Licensed under the Business Source License 1.1; see LICENSE at the
 # repository root. Converts to Apache-2.0 on 2030-09-15.
+"""Why do the desktop and phone renders differ? (tools/avatar/golden_web.py --save DIR, then this on DIR)
 
 For each pose: raw tour.compare, the same after a 3x3 box blur (dot placement differences between rasterisers
 vanish, missing or extra features don't), the brightness ratio, and the blurred compare against a *different* pose
