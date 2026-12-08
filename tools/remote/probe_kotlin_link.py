@@ -62,9 +62,17 @@ class Accounts:
 def jarvis(piper: bool):
     speaker = None
     if piper:
+        # The voice settings Jarvis's service gets from .env (only HOMEAI_TTS_*; nothing else is read or shown).
+        env = REPO / ".env"
+        for line in env.read_text().splitlines() if env.exists() else []:
+            if line.startswith("HOMEAI_TTS_") and "=" in line:
+                k, v = line.split("=", 1)
+                os.environ.setdefault(k.strip(), v.strip().strip('"'))
         from homeai.config import Config
         from homeai.tts import Speaker
         speaker = Speaker(Config().tts, "default")
+        if speaker.clip("Testing.") is None:
+            raise SystemExit("--piper: no in-process Piper voice (HOMEAI_TTS_ENGINE)")
 
     def ask(text, name, speech=False):
         clip = speaker.clip(ANSWER) if speaker else None
