@@ -8,8 +8,8 @@ Why: 2026-12-08, Jarvis gave weather for Sautee Nacoochee (52 F, high 64) that d
 returns (56 F, high 58), and nothing recorded what the tool actually told the model; earlier the same day,
 misheard probe turns reached the real agent and their tool calls could not be checked either.
 
-One JSON line per call: ts, tool, arguments, ok, ms, result (first RESULT_CHARS). Local file, mode 0600 in a 0700
-folder; rotated at MAX_BYTES with one older file kept. Writing it never raises: an audit failure must not turn a
+One JSON line per call: ts, tool, arguments, ok, ms, result (first RESULT_CHARS). Local file, mode 0600 (its folder 0700 if
+this creates it); rotated at MAX_BYTES with one older file kept. Writing it never raises: an audit failure must not turn a
 working tool call into an error. Only our tools; Home Assistant's and the other MCP servers are not covered.
 Read it with tools/inspect_tool_calls.py.
 """
@@ -33,7 +33,9 @@ def audit_path() -> Path:
     env = os.environ.get("HOMEAI_TOOL_AUDIT", "").strip()
     if env:
         return Path(env)
-    base = os.environ.get("XDG_STATE_HOME", "").strip() or str(Path.home() / ".local/state")
+    # ~/.local/share/homeai, not ~/.local/state: Jarvis's service sandbox can write only the former
+    # (deploy/systemd/homeai.system.service.in ReadWritePaths; 2026-12-09 the audit could not be written).
+    base = os.environ.get("XDG_DATA_HOME", "").strip() or str(Path.home() / ".local/share")
     return Path(base) / "homeai" / "tool-calls.jsonl"
 
 
@@ -61,9 +63,8 @@ def record(tool: str, arguments: Any, ok: bool, ms: float, result: str, path: Pa
     """Append one audit line; False (and a warning) if it could not be written. Never raises."""
     try:
         path = path or audit_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if path.parent.stat().st_mode & 0o077:
-            os.chmod(path.parent, 0o700)
+        if not path.parent.exists():
+            path.parent.mkdir(parents=True, mode=0o700)   # an existing folder (shared with the transcript) is left as is
         _rotate(path)
         line = json.dumps(entry(tool, arguments, ok, ms, result), ensure_ascii=False) + "\n"
         fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)

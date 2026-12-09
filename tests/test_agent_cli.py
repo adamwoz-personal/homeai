@@ -272,3 +272,18 @@ def test_style_hint_still_used_without_a_one_off_hint():
     runner = make_runner(FakeProc(0, "Paris."))
     CliAgentClient(cfg(style_hint="STYLE"), runner=runner).ask("capital of france")
     assert runner.calls[0][0][-1].endswith("STYLE")
+
+
+def test_the_failure_shows_the_agents_error_not_the_warnings_before_it():
+    """2026-12-09: a tool-server warning filled the first 200 characters and hid the real error."""
+    noise = "WARNING:homeai.tool_audit:tool audit not written: read-only\n" * 5
+    error = "Error: The model provider returned an invalid semantic completion."
+    runner = make_runner(FakeProc(1, "", noise + error + "\n" + noise))          # servers may log after it too
+    reply = CliAgentClient(cfg(max_retries=0), runner=runner).ask("hello")
+    assert reply.error.endswith(error)
+
+
+def test_without_an_error_line_the_end_of_stderr_is_kept():
+    from homeai.agent_cli import error_tail
+    assert error_tail("first\n" * 100 + "panicked at the end") .endswith("panicked at the end")
+    assert len(error_tail("x" * 1000)) == 300

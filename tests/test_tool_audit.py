@@ -59,6 +59,11 @@ def test_the_file_is_private(tmp_path):
     assert record("weather", {}, True, 1, "x", path=path)
     assert oct(path.stat().st_mode & 0o777) == "0o600"
     assert oct(path.parent.stat().st_mode & 0o777) == "0o700"
+    shared = tmp_path / "shared"
+    shared.mkdir(mode=0o775)
+    os.chmod(shared, 0o775)
+    assert record("weather", {}, True, 1, "x", path=shared / "tool-calls.jsonl")
+    assert oct(shared.stat().st_mode & 0o777) == "0o775"                  # an existing folder is not changed
 
 
 def test_long_results_and_arguments_are_cut(tmp_path):
@@ -92,3 +97,14 @@ def test_calls_are_grouped_under_the_turn_they_were_made_for():
     [(a, for_a), (b, for_b)] = group(turns, calls)
     assert [c["tool"] for c in for_a] == ["before a", "end of a"]
     assert [c["tool"] for c in for_b] == ["during b"]
+
+
+def test_the_default_file_is_where_the_service_sandbox_may_write(monkeypatch, tmp_path):
+    """deploy/systemd/homeai.system.service.in lets Jarvis write ~/.local/share/homeai, not ~/.local/state."""
+    from pathlib import Path
+    from homeai.tool_audit import audit_path
+    monkeypatch.delenv("HOMEAI_TOOL_AUDIT", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    assert audit_path() == Path.home() / ".local/share/homeai/tool-calls.jsonl"
+    unit = (Path(__file__).resolve().parents[1] / "deploy/systemd/homeai.system.service.in").read_text()
+    assert ".local/share/homeai" in unit

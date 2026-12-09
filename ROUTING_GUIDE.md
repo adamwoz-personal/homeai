@@ -2322,3 +2322,14 @@ tools are not restricted on the app path.
   The model calling something that errors is a more common cause than contention.
 - **Still open:** the model fails outright instead of saying it couldn't find something, when a tool returns
   an error.
+
+2026-12-09: **My tool audit broke inside the service sandbox, and its warning hid the real error.**
+- `~/.local/state` is read-only to homeai.service (ProtectHome=read-only plus ReadWritePaths). My live check
+  ran outside the sandbox, so it passed.
+- The warning then filled the first 200 characters of the agent's stderr, the only part the error message kept.
+  Adam's "weather tomorrow" failed with that warning as the reported cause.
+- Fixed: the audit now lives in `~/.local/share/homeai`, and agent errors show the agent's own "Error:" line or
+  the end of stderr.
+- **Lesson:** anything the daemon or its MCP servers write must sit under the unit's ReadWritePaths, and be
+  checked in a real turn, not only from my shell. Also: every MCP server's stderr lands in the agent's error
+  text, so it must stay quiet.

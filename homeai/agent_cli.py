@@ -43,6 +43,18 @@ from .safety import detect_leaked_markup, detect_leaked_reasoning
 log = logging.getLogger(__name__)
 
 
+
+def error_tail(stderr: str, limit: int = 300) -> str:
+    """The part of the agent's stderr that says why it failed: its "Error:" line if there is one, else the end.
+
+    MCP servers share the agent's stderr, so their warnings come first; the first 200 characters hid the real
+    error behind a tool-audit warning on 2026-12-09."""
+    lines = [l for l in stderr.strip().splitlines() if l.strip()]
+    errors = [l for l in lines if l.lstrip().startswith("Error:")]
+    if errors:
+        return errors[-1].strip()[:limit]
+    return "\n".join(lines)[-limit:]
+
 class CliAgentClient:
     """Talk to ZeroClaw by spawning its CLI.
 
@@ -144,7 +156,7 @@ class CliAgentClient:
 
             if proc.returncode != 0:
                 stderr = (proc.stderr or "").strip()
-                last_error = f"agent exited {proc.returncode}: {stderr[:200]}"
+                last_error = f"agent exited {proc.returncode}: {error_tail(stderr)}"
                 log.warning("%s (attempt %d)", last_error, attempts)
                 time.sleep(min(2**attempt, 5))
                 continue
