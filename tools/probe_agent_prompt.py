@@ -36,6 +36,7 @@ Usage
 -----
     probe_agent_prompt.py "What do you think about free will?"
     probe_agent_prompt.py --real-reply "What do you think about free will?"
+    probe_agent_prompt.py --real-reply --allow-weather --save /tmp/w.json "What's the weather tomorrow?"
     probe_agent_prompt.py --agent local --full --save /tmp/prompt.json "hi"
 """
 
@@ -68,6 +69,29 @@ def _completion(content: str, model: str) -> dict:
                          "message": {"role": "assistant", "content": content}}]}
 
 
+# Tools that only read public data and touch nothing in the house: --allow-weather may let these run, so the
+# model's NEXT reply (after it sees the tool's answer) can be captured. 2026-12-09: "weather tomorrow" failed at
+# exactly that step. Nothing else is ever allowed: rule 6, after a probe played jazz on the kitchen Echo.
+READ_ONLY_TOOLS = ("homeai__weather",)
+
+
+def only_read_only_calls(response: dict, tool_names: list[str]) -> bool:
+    """True when the reply calls tools, every native call is in READ_ONLY_TOOLS, and no text names another
+    offered tool (ZeroClaw also runs tool calls written as text)."""
+    others = [n for n in tool_names if n and n not in READ_ONLY_TOOLS]
+    calls = 0
+    for choice in response.get("choices") or []:
+        msg = choice.get("message") or {}
+        for call in msg.get("tool_calls") or []:
+            if (call.get("function") or {}).get("name") not in READ_ONLY_TOOLS:
+                return False
+            calls += 1
+        content = msg.get("content") or ""
+        if any(n in content for n in others):
+            return False
+    return calls > 0
+
+
 def strip_tool_calls(response: dict, tool_names: list[str]) -> tuple[dict, int]:
     """Remove every tool call from an OpenAI chat completion.
 
@@ -94,12 +118,16 @@ def to_sse(response: dict) -> bytes:
              "model": response.get("model", ""),
              "choices": [{"index": 0, "finish_reason": "stop",
                           "delta": {"role": "assistant", "content": msg.get("content") or ""}}]}
+    if msg.get("tool_calls"):                         # only ever READ_ONLY_TOOLS (--allow-weather)
+        chunk["choices"][0]["finish_reason"] = "tool_calls"
+        chunk["choices"][0]["delta"]["tool_calls"] = [{"index": i, **call} for i, call in enumerate(msg["tool_calls"])]
     return f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode()
 
 
 class _Recorder(http.server.BaseHTTPRequestHandler):
     upstream = ""
     real_reply = False
+    allow_weather = False
     captured: list[dict] = []
     suppressed = 0
     raw_replies: list[dict] = []        # the model's replies before stripping (--real-reply): what it tried to call
@@ -130,8 +158,9 @@ class _Recorder(http.server.BaseHTTPRequestHandler):
             except (OSError, ValueError) as exc:
                 response = _completion(f"[probe: model error {exc}]", request.get("model", ""))
             _Recorder.raw_replies.append(json.loads(json.dumps(response)))   # a copy: the strip edits in place
-            response, n = strip_tool_calls(response, _tool_names(request))
-            _Recorder.suppressed += n
+            if not (self.allow_weather and only_read_only_calls(response, _tool_names(request))):
+                response, n = strip_tool_calls(response, _tool_names(request))
+                _Recorder.suppressed += n
         if stream:
             self._send(200, to_sse(response), "text/event-stream")
         else:
@@ -217,6 +246,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--real-reply", action="store_true",
                     help="call the model for a real reply (tool calls are stripped, "
                          "never executed); default answers with a canned reply")
+    ap.add_argument("--allow-weather", action="store_true",
+                    help="with --real-reply: let a reply through when its only tool calls are the read-only "
+                         "weather tool, to capture what the model says after the tool answers")
     ap.add_argument("--full", action="store_true", help="print the full system prompt")
     ap.add_argument("--save", help="write captured requests as JSON")
     ap.add_argument("--with-memory", action="store_true",
@@ -232,6 +264,7 @@ def main(argv: list[str] | None = None) -> int:
     proxy = f"http://127.0.0.1:{port}"
     _Recorder.upstream = args.upstream.rstrip("/")
     _Recorder.real_reply = args.real_reply
+    _Recorder.allow_weather = args.allow_weather and args.real_reply
     server = http.server.ThreadingHTTPServer(("127.0.0.1", port), _Recorder)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
@@ -283,7 +316,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"tools ({len(tools)}): {', '.join(t for t in tools if t)}")
     print("\n--- system prompt" + ("" if args.full else " (first 3000 chars; --full for all)") + " ---")
     print(system if args.full else system[:3000])
-    if _Recorder.suppressed:
+    if _Recorder.suppressed or _Recorder.allow_weather:
         print(f"tool calls suppressed: {_Recorder.suppressed} (none were executed)")
         for r in _Recorder.raw_replies:
             msg = ((r.get("choices") or [{}])[0].get("message") or {})

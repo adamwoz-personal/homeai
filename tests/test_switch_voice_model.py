@@ -145,3 +145,18 @@ def test_health_is_retried_then_given_up():
         raise OSError("refused")
     assert not S.healthy(post, sleep=lambda s: None, tries=3) and len(calls) == 3
     assert S.healthy(lambda url, payload=None, timeout=30.0: {}, sleep=lambda s: None)
+
+
+WITH_FALLBACK = CONFIG.replace('temperature = 0.45\n', 'temperature = 0.45\nfallback = ["custom.voice_plain"]\n', 1) \
+    .replace("[risk_profiles.voice]", '[providers.models.custom.voice_plain]\nmodel = "llama31-voice"\n'
+             'uri = "http://127.0.0.1:11434/v1"\n\n[risk_profiles.voice]')
+
+
+def test_the_fallback_provider_follows_the_voice_model_with_thinking_off():
+    """2026-12-09: the no-thinking fallback must carry the same model, or Ollama swaps a second one in."""
+    new = tomllib.loads(S.edit(WITH_FALLBACK, "qwen35-voice", THINK))["providers"]["models"]["custom"]
+    assert new["voice"]["model"] == new["voice_plain"]["model"] == "qwen35-voice"
+    assert new["voice"]["provider_extra"] == THINK
+    assert new["voice_plain"]["provider_extra"] == {"reasoning_effort": "none"}
+    back = S.edit(S.edit(WITH_FALLBACK, "qwen35-voice", THINK), "llama31-voice", None)
+    assert back == WITH_FALLBACK                                           # a model that can't think: no field

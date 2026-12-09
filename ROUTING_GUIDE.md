@@ -2333,3 +2333,16 @@ tools are not restricted on the app path.
 - **Lesson:** anything the daemon or its MCP servers write must sit under the unit's ReadWritePaths, and be
   checked in a real turn, not only from my shell. Also: every MCP server's stderr lands in the agent's error
   text, so it must stay quiet.
+
+2026-12-09: **Weather answers failed because the reply was in the wrong field.** With thinking on
+(reasoning_effort medium), qwen35-voice writes its whole reply after a tool call into `reasoning` and leaves
+`content` empty. ZeroClaw then fails with "invalid semantic completion".
+- Measured with `tools/bench_tool_followup.py` (`probe_agent_prompt.py --allow-weather`, which lets only the
+  read-only weather tool run): 12/12 empty across today, tomorrow, Saturday and Sautee.
+- Live weather with a tool last worked 2026-11-10; the first failure was 2026-12-08. Nothing in ZeroClaw, Ollama
+  or the model changed in between that I could find; cause unknown.
+- Fix (config, not code): `[providers.models.custom.voice] fallback = ["custom.voice_plain"]`, the same model with
+  reasoning_effort none. After 8/8 empty first replies, 8/8 answers came from it, with the tool's numbers. Cost:
+  ZeroClaw's 2 provider retries first (about 1.5 s each). `tools/switch_voice_model.py` now moves the fallback
+  along with the voice model.
+- **Lesson:** "invalid semantic completion" means an empty `content`. Read the raw reply before suspecting load.

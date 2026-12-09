@@ -74,12 +74,31 @@ def extra_line(extra: dict) -> str:
     return "provider_extra = { " + ", ".join(f'{k} = "{v}"' for k, v in extra.items()) + " }\n"
 
 
-def edit(text: str, model: str, extra: dict | None) -> str:
-    """The config with the voice provider's model replaced and ``provider_extra`` set to ``extra`` (removed when
-    None); nothing else touched."""
-    cfg = tomllib.loads(text)
-    header = f"[providers.models.{voice_model.provider_ref(cfg)}]"
-    lines = text.splitlines(keepends=True)
+PLAIN = {"reasoning_effort": "none"}
+
+
+def _section(cfg: dict, ref: str) -> dict:
+    node = cfg.get("providers", {}).get("models", {})
+    for part in ref.split("."):
+        node = node.get(part) if isinstance(node, dict) else None
+        if node is None:
+            raise SwitchError(f"no [providers.models.{ref}] section")
+    return node
+
+
+def targets(cfg: dict, extra: dict | None) -> dict[str, dict | None]:
+    """Every provider section that must carry the voice model, with its provider_extra: the voice provider, and
+    each of its ``fallback`` providers with thinking off (2026-12-09: the fallback catches replies the thinking
+    model left empty; it must follow the voice model or Ollama would swap a second model in)."""
+    ref = voice_model.provider_ref(cfg)
+    out = {ref: extra}
+    for fb in voice_model.provider_section(cfg).get("fallback") or []:
+        out[fb] = PLAIN if extra else None
+    return out
+
+
+def _edit_section(lines: list[str], cfg: dict, ref: str, model: str, extra: dict | None) -> list[str]:
+    header = f"[providers.models.{ref}]"
     try:
         start = next(i for i, ln in enumerate(lines) if ln.strip() == header)
     except StopIteration as exc:
@@ -90,7 +109,7 @@ def edit(text: str, model: str, extra: dict | None) -> str:
     extra_at = [i for i, ln in enumerate(body) if re.match(r"\s*provider_extra\s*=", ln)]
     if len(model_at) != 1 or len(extra_at) > 1:
         raise SwitchError(f"{header} must have one model line and at most one provider_extra line; edit by hand")
-    old_extra = voice_model.provider_section(cfg).get("provider_extra")
+    old_extra = _section(cfg, ref).get("provider_extra")
     if old_extra is not None and set(old_extra) != {"reasoning_effort"}:
         raise SwitchError(f"{header} has provider_extra {old_extra}; merge reasoning_effort by hand")
     body[model_at[0]] = f'model = "{model}"\n'
@@ -101,17 +120,28 @@ def edit(text: str, model: str, extra: dict | None) -> str:
             del body[extra_at[0]]
     elif extra:
         body.insert(model_at[0] + 1, extra_line(extra))
-    new = "".join(lines[:start + 1] + body + lines[end:])
+    return lines[:start + 1] + body + lines[end:]
+
+
+def edit(text: str, model: str, extra: dict | None) -> str:
+    """The config with the voice provider's model replaced and ``provider_extra`` set to ``extra`` (removed when
+    None), the same model on its fallback providers (thinking off); nothing else touched."""
+    cfg = tomllib.loads(text)
+    lines = text.splitlines(keepends=True)
+    for ref, want in targets(cfg, extra).items():
+        lines = _edit_section(lines, cfg, ref, model, want)
+    new = "".join(lines)
     verify(text, new, model, extra)
     return new
 
 
 def verify(old: str, new: str, model: str, extra: dict | None) -> None:
     a, b = tomllib.loads(old), tomllib.loads(new)
-    sa, sb = voice_model.provider_section(a), voice_model.provider_section(b)
-    if sb.get("model") != model or sb.get("provider_extra") != extra:
-        raise SwitchError("the edit did not take")
-    sa.pop("model", None), sa.pop("provider_extra", None), sb.pop("model"), sb.pop("provider_extra", None)
+    for ref, want in targets(a, extra).items():
+        sa, sb = _section(a, ref), _section(b, ref)
+        if sb.get("model") != model or sb.get("provider_extra") != want:
+            raise SwitchError("the edit did not take")
+        sa.pop("model", None), sa.pop("provider_extra", None), sb.pop("model"), sb.pop("provider_extra", None)
     if a != b:
         raise SwitchError("the edit changed more than the voice model; nothing written")
 

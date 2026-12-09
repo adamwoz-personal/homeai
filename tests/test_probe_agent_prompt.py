@@ -105,3 +105,38 @@ def test_plain_words_pass_through_untouched():
     reply = {"choices": [{"message": {"role": "assistant", "content": "Hello!"}}]}
     out, n = probe.strip_tool_calls(reply, ["homeai__music"])
     assert n == 0 and out["choices"][0]["message"]["content"] == "Hello!"
+
+
+def _weather_reply(extra_text=""):
+    return {"choices": [{"finish_reason": "tool_calls", "message": {
+        "role": "assistant", "content": extra_text,
+        "tool_calls": [{"id": "c1", "type": "function",
+                        "function": {"name": "homeai__weather", "arguments": '{"day": "tomorrow"}'}}]}}]}
+
+
+def test_only_the_read_only_weather_tool_may_pass():
+    """--allow-weather (2026-12-09): capture the model's reply after a tool answers, never touching the house."""
+    names = ["homeai__weather", "homeai__music", "homeai__timer"]
+    assert probe.only_read_only_calls(_weather_reply(), names)
+    music = _weather_reply()
+    music["choices"][0]["message"]["tool_calls"].append(
+        {"id": "c2", "type": "function", "function": {"name": "homeai__music", "arguments": "{}"}})
+    assert not probe.only_read_only_calls(music, names)
+    assert not probe.only_read_only_calls(_weather_reply('{"name": "homeai__timer"}'), names)   # text call
+    assert not probe.only_read_only_calls({"choices": [{"message": {"content": "Hi"}}]}, names)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_allow_weather_passes_a_weather_call_and_still_strips_others(proxy, monkeypatch, stream):
+    monkeypatch.setattr(probe._Recorder, "real_reply", True)
+    monkeypatch.setattr(probe._Recorder, "allow_weather", True)
+    monkeypatch.setattr(_FakeModel, "reply", _weather_reply())
+    out = _chat(proxy, stream=stream)
+    assert "homeai__weather" in out and "tool_calls" in out
+    monkeypatch.setattr(_FakeModel, "reply", _tool_call_reply())          # homeai__music
+    out = _chat(proxy, stream=stream)
+    assert "homeai__music" not in out and probe.SUPPRESSED in out
+
+
+def test_allow_weather_needs_real_reply_and_is_off_by_default():
+    assert probe._Recorder.allow_weather is False

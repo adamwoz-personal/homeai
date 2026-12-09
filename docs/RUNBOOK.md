@@ -368,6 +368,7 @@ Only admins can chat in v1 (the agent's tools are not yet limited per role); oth
 | "(I didn't catch that)" after holding the mic | nothing but noise was heard (`app audio (...): nothing heard` in Jarvis's log); recordings are never saved |
 | A place or name keeps being misheard | add it to `HOMEAI_WHISPER_PROMPT` in `.env` (comma list), check with `.venv/bin/python tools/bench_whisper_prompt.py` (names right, silence still empty), restart homeai |
 | A reply's facts look wrong (weather, timers, door...) | `.venv/bin/python tools/inspect_tool_calls.py` lines each recent turn up with what our tools returned (`~/.local/share/homeai/tool-calls.jsonl`, 0600, 5 MB + one old file; Home Assistant's own tools aren't in it). Live check: `tools/probe_tool_audit.py` |
+| "Sorry, something went wrong" with `invalid semantic completion` in Jarvis's log | the model left its reply empty (all in reasoning). `~/.zeroclaw/config.toml` has the no-thinking fallback `custom.voice_plain`; check it's still there, then measure with `.venv/bin/python tools/bench_tool_followup.py` |
 
 ## Status update
 
